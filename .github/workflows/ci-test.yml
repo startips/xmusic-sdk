@@ -64,7 +64,7 @@ jobs:
         run: ./gradlew :xmusic-sdk-jvm:test --no-daemon
 
   macos-smoke:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
