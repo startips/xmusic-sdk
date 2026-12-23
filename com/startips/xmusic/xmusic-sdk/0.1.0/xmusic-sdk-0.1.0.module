@@ -1,0 +1,116 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.startips.xmusic",
+    "module": "xmusic-sdk",
+    "version": "0.1.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.13"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.15.0"
+          },
+          "excludes": [
+            {
+              "group": "*",
+              "module": "*"
+            }
+          ],
+          "thirdPartyCompatibility": {
+            "artifactSelector": {
+              "name": "jna",
+              "type": "aar",
+              "extension": "aar"
+            }
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "xmusic-sdk-0.1.0.aar",
+          "url": "xmusic-sdk-0.1.0.aar",
+          "size": 6693899,
+          "sha512": "5303746f78cea7371aa92e88c81cbeb201b663fb457034cfd77348f7efb9fff9eb11f55569f38f488b0e2aa88371b4283e7834323af21b07b391571a82710433",
+          "sha256": "b1373ef70a3f99de1a5b393cb3c8f3da3496ab534ae25b73af326f357ebde1c3",
+          "sha1": "6ab38d17b39b3c30b58a3661e7db8109b1932d7e",
+          "md5": "47c97aec10310378aca3901fe71e3cdb"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.15.0"
+          },
+          "excludes": [
+            {
+              "group": "*",
+              "module": "*"
+            }
+          ],
+          "thirdPartyCompatibility": {
+            "artifactSelector": {
+              "name": "jna",
+              "type": "aar",
+              "extension": "aar"
+            }
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "xmusic-sdk-0.1.0.aar",
+          "url": "xmusic-sdk-0.1.0.aar",
+          "size": 6693899,
+          "sha512": "5303746f78cea7371aa92e88c81cbeb201b663fb457034cfd77348f7efb9fff9eb11f55569f38f488b0e2aa88371b4283e7834323af21b07b391571a82710433",
+          "sha256": "b1373ef70a3f99de1a5b393cb3c8f3da3496ab534ae25b73af326f357ebde1c3",
+          "sha1": "6ab38d17b39b3c30b58a3661e7db8109b1932d7e",
+          "md5": "47c97aec10310378aca3901fe71e3cdb"
+        }
+      ]
+    }
+  ]
+}
