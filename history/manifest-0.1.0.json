@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "abi_version": 1,
+  "sources_version": "0.1.0",
+  "min_core_version": "0.1.0",
+  "wasm_url": "https://github.com/startips/xmusic-sdk/releases/download/sources-v0.1.0/xmusic-sources.wasm",
+  "wasm_sha256": "dab3ef179afdb086647db8a62c1ba208a89e726c5a18f5ba1d8e77c1ed1afc54",
+  "wasm_size": 1155331,
+  "published_at_ms": 1798004675901,
+  "release_notes": "Music sources WASM hot-update v0.1.0",
+  "signature_ed25519_b64": "8SikfO24mQ2KpTdCeLZVQZ+Mef3HW02J7RfziOzUZD28zYYlp4sAKy2/KI7r/zqJ5eEUXhWnCQ9UDTJzHsDlAQ=="
+}
