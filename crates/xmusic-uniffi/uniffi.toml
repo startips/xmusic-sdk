@@ -1,0 +1,8 @@
+[bindings.kotlin]
+package_name = "com.startips.xmusic.sdk"
+cdylib_name = "xmusic_sdk_ffi"
+
+[bindings.swift]
+module_name = "XmusicSdk"
+ffi_module_name = "XmusicSdkFFI"
+cdylib_name = "xmusic_sdk_ffi"

@@ -1,0 +1,46 @@
+{
+  "aes": {
+    "keyUTF8": "1234567890abcdef",
+    "ivUTF8": "0102030405060708",
+    "plainUTF8": "hello xmusic 中文!",
+    "ecbPkcs7Base64": "q+RqKntIbI2DBQ+ODl3GUg/odHZtK3sArR4xP1TTEoI=",
+    "cbcEmptyIvBase64": "q+RqKntIbI2DBQ+ODl3GUvvZBmJVGg2j2uSmLeRAhmY=",
+    "cbcExplicitIvBase64": "N3Yv9VG56HPYwn517hp+xc8r9T+SHC7CNqovGEkktgA="
+  },
+  "wyCrypto": {
+    "weapiJson": "{\"id\":\"19723756\"}",
+    "weapiSecretKey": "1234567890abcdef",
+    "weapiParams": "jg+ko/41edZqbEUKez0V0Z3SELKjDZUt1o6lY+7K8A1eLx5BdZkO5f5X/un/pjIU",
+    "weapiEncSecKey": "bc05a756cb87b1a2674efda9e90a27d641dcbbe2e6b7be3b61193e47315c298183d409578ac80502bd441d82bf1611d6d9238bcaf64794d096417b726373fdd8cf4a9e9d31d198d6d785ffa3d0a2e8c621b4d6c019fabe0ca6f3a815d9f2a4875a0bcab968f331f394566e1162603ed1dd002aa89b47fd8dcbc77d2c6976efed",
+    "eapiUrl": "/api/song/lyric/v1",
+    "eapiJson": "{\"id\":12345,\"tv\":0}",
+    "eapiParams": "04AE33D34A93FE3EC22DA8FA305D290AB337D0FE5F36D211DE0D338CC6AA89D0789694A2EEF1CBCE3A0BD85663FE44C0044F2E03A928F918BD6EC96416CEF67A7F8AA9CDC587949186E8DA9E12BB2E1F3CA83B2AAB0DCE229F45E561A4B4EA8A",
+    "linuxapiJson": "{\"method\":\"POST\",\"url\":\"https://music.163.com/api/test\"}",
+    "linuxapiEparams": "A0D9583F4C5FF68DE851D2893A49DE98FAFB24399F27B4F7E74C64B6FC49A965CFA972FA5EA3D6247CD6247C8198CB87B24F3EAF8AB3EE2EAC81F9F797837372"
+  },
+  "rsaNoPadding": {
+    "publicKeyBase64": "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB",
+    "plainReversedSecret": "fedcba0987654321",
+    "expectedCipherBase64": "vAWnVsuHsaJnTv2p6Qon1kHcu+Lmt747YRk+RzFcKYGD1AlXisgFAr1EHYK/FhHW2SOLyvZHlNCWQXtyY3P92M9Knp0x0ZjW14X/o9Ci6MYhtNbAGfq+DKbzqBXZ8qSHWgvKuWjzMfOUVm4RYmA+0d0AKqibR/2Ny8d9LGl27+0="
+  },
+  "md5": {
+    "encodedHelloCN": "hello+%E4%B8%AD%E6%96%87%2B1",
+    "expectedHelloCN": "4ad1ff133f912de9c556bef3b401d47f",
+    "barePlusInput": "a+b",
+    "expectedBarePlus": "0cc9cd4dd26c5137b675a0d819cb9ab0"
+  },
+  "txZzcSign": [
+    {
+      "input": "hello world",
+      "expected": "zzcfb3415bc4nfoxmd9uik71mkomtubjfjp141a1cbbcc"
+    },
+    {
+      "input": "{\"comm\":{\"ct\":19},\"req\":{\"module\":\"music.search.SearchCgiService\"}}",
+      "expected": "zzcd5df474ljlqvbziqzzidkgkdpq3r2ti6m4f3b438d"
+    }
+  ],
+  "txQrc": {
+    "encryptedHex": "ee7befb746f93831d42dcdf2e21f0d5d977de00c85449a7c535da3bcf1beb3ca91fe72157998641abcf00bce10c8bd4f6b2f30d384979180743ad35551865cc72c37efedd68e117ec4cd2eb72f0a8008a7061dca38ac630c",
+    "expectedXml": "<QrcInfos><LyricInfo><Lyric_1 LyricContent=\"[0,1000]Hello(0,500) world(500,500)\"/></LyricInfo></QrcInfos>"
+  }
+}

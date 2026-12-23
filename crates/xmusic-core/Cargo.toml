@@ -1,0 +1,22 @@
+[package]
+name = "xmusic-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["hot-update", "user-api"]
+hot-update = []
+user-api = ["dep:xmusic-user-api"]
+
+[dependencies]
+xmusic-protocol.workspace = true
+xmusic-crypto.workspace = true
+xmusic-user-api = { workspace = true, optional = true }
+wasmi.workspace = true
+ed25519-dalek.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+url.workspace = true

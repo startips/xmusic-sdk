@@ -1,0 +1,5 @@
+-keep class com.startips.xmusic.sdk.** { *; }
+-keep class uniffi.xmusic_sdk_ffi.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-dontwarn java.awt.**

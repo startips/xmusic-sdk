@@ -1,0 +1,61 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xmusic-protocol",
+    "crates/xmusic-crypto",
+    "crates/xmusic-sources",
+    "crates/xmusic-user-api",
+    "crates/xmusic-core",
+    "crates/xmusic-uniffi",
+    "crates/xmusic-wasm-web",
+    "crates/xmusic-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+regex = "1.11"
+url = "2.5"
+base64 = "0.22"
+flate2 = "1.1"
+num-bigint = "0.4"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+ecb = { version = "0.1", features = ["alloc"] }
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+wasmi = "0.40"
+rquickjs = { version = "0.9", features = ["array-buffer"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+serde-wasm-bindgen = "0.6"
+
+xmusic-protocol = { path = "crates/xmusic-protocol" }
+xmusic-crypto = { path = "crates/xmusic-crypto" }
+xmusic-user-api = { path = "crates/xmusic-user-api" }
+xmusic-core = { path = "crates/xmusic-core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -1,0 +1,28 @@
+[package]
+name = "xmusic-uniffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "xmusic_sdk_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = ["hot-update", "user-api"]
+hot-update = ["xmusic-core/hot-update"]
+user-api = ["xmusic-core/user-api"]
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+xmusic-protocol.workspace = true
+xmusic-crypto.workspace = true
+xmusic-core = { path = "../xmusic-core", default-features = false }
+uniffi = { version = "0.28.3" }
+thiserror.workspace = true
+serde_json.workspace = true

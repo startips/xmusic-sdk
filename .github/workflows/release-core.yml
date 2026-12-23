@@ -1,0 +1,331 @@
+name: Release Core SDK
+
+on:
+  push:
+    tags:
+      - 'core-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Core SDK SemVer version (e.g. 0.1.0)'
+        required: true
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#core-v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=core-v$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-wasm:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install binaryen
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Build canonical builtin_sources.wasm
+        env:
+          XMUSIC_SOURCES_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: ./scripts/build-wasm-plugin.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: builtin-wasm
+          path: crates/xmusic-core/assets/builtin_sources.wasm
+
+  build-linux-arm64:
+    needs: [resolve-version, build-wasm]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: builtin-wasm
+          path: crates/xmusic-core/assets
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux aarch64 shared library
+        run: |
+          cargo build -p xmusic-uniffi --release
+          mkdir -p dist/jvm-natives/linux-aarch64
+          cp target/release/libxmusic_sdk_ffi.so dist/jvm-natives/linux-aarch64/libxmusic_sdk_ffi.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-aarch64
+          path: dist/jvm-natives
+
+  build-windows:
+    needs: [resolve-version, build-wasm]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: builtin-wasm
+          path: crates/xmusic-core/assets
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Windows x86_64 DLL
+        shell: pwsh
+        run: |
+          cargo build -p xmusic-uniffi --release
+          New-Item -ItemType Directory -Force -Path dist/jvm-natives/win32-x86-64 | Out-Null
+          Copy-Item target/release/xmusic_sdk_ffi.dll dist/jvm-natives/win32-x86-64/xmusic_sdk_ffi.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-win32-x86-64
+          path: dist/jvm-natives
+
+  build-web:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install binaryen
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install matching wasm-bindgen-cli
+        run: |
+          WB_VER=$(python3 -c '
+          import tomllib
+          with open("Cargo.lock", "rb") as f:
+              lock = tomllib.load(f)
+          for p in lock["package"]:
+              if p["name"] == "wasm-bindgen":
+                  print(p["version"])
+                  break
+          ')
+          echo "Installing wasm-bindgen-cli $WB_VER"
+          cargo install --locked wasm-bindgen-cli --version "$WB_VER"
+      - name: Build Web WASM package
+        env:
+          XMUSIC_SDK_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          ./scripts/build-web-wasm.sh
+          tar -czf "dist/xmusic-sdk-web-v${XMUSIC_SDK_VERSION}.tar.gz" -C dist/web .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/xmusic-sdk-web-v*.tar.gz
+
+  build-apple:
+    needs: [resolve-version, build-wasm]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: builtin-wasm
+          path: crates/xmusic-core/assets
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Apple XCFramework (macOS universal + iOS + iOS Simulator) & Swift bindings
+        env:
+          XMUSIC_SDK_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          IOSSIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot ${IOS_SDK}"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="-isysroot ${IOSSIM_SDK}"
+          ./scripts/build-apple-xcframework.sh
+          cp bindings/apple/Sources/XmusicSdk/XmusicSdk.swift dist/apple/XmusicSdk.swift
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-dist
+          path: dist/apple
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-darwin
+          path: dist/jvm-natives
+
+  build-android-maven:
+    needs: [resolve-version, build-wasm, build-linux-arm64, build-windows, build-apple]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: builtin-wasm
+          path: crates/xmusic-core/assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-aarch64
+          path: extra-jvm-natives
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-win32-x86-64
+          path: extra-jvm-natives
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-darwin
+          path: extra-jvm-natives
+
+      - name: Install libclang and build tools
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev clang binutils
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: cargo install --locked cargo-ndk
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Build Android AAR (16KB page-aligned) + multi-OS JVM JAR
+        env:
+          XMUSIC_SDK_VERSION: ${{ needs.resolve-version.outputs.version }}
+          EXTRA_JVM_NATIVES_DIR: ${{ github.workspace }}/extra-jvm-natives
+        run: |
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z "$NDK_HOME" && -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME/ndk" ]]; then
+            NDK_HOME="$(ls -1d "$ANDROID_HOME/ndk"/* | sort -V | tail -n 1)"
+          fi
+          export ANDROID_NDK_HOME="$NDK_HOME"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/aarch64-linux-android -D__ANDROID_API__=26"
+          export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/arm-linux-androideabi -D__ANDROID_API__=26"
+          export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/x86_64-linux-android -D__ANDROID_API__=26"
+          ./scripts/build-android-maven.sh
+          cp target/release/libxmusic_sdk_ffi.so dist/libxmusic_sdk_ffi-linux-x86_64.so
+
+      - name: Run Kotlin JNA smoke test on built JVM JAR
+        working-directory: bindings/android
+        run: ./gradlew :xmusic-sdk-jvm:test --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maven-dist
+          path: |
+            dist/maven-repo
+            dist/libxmusic_sdk_ffi-linux-x86_64.so
+
+  publish:
+    needs: [resolve-version, build-apple, build-android-maven, build-web, build-windows, build-linux-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-dist
+          path: release-artifacts/apple
+      - uses: actions/download-artifact@v4
+        with:
+          name: maven-dist
+          path: release-artifacts/maven
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: release-artifacts/web
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-aarch64
+          path: release-artifacts/linux-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-win32-x86-64
+          path: release-artifacts/windows
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+        run: |
+          mkdir -p release-files
+          cp release-artifacts/apple/XmusicSdkFFI.xcframework.zip release-files/
+          cp release-artifacts/maven/maven-repo/com/startips/xmusic/xmusic-sdk/${VERSION}/xmusic-sdk-${VERSION}.aar release-files/
+          cp release-artifacts/maven/maven-repo/com/startips/xmusic/xmusic-sdk-jvm/${VERSION}/xmusic-sdk-jvm-${VERSION}.jar release-files/
+          cp release-artifacts/web/xmusic-sdk-web-v${VERSION}.tar.gz release-files/
+          cp release-artifacts/maven/libxmusic_sdk_ffi-linux-x86_64.so release-files/
+          cp release-artifacts/linux-arm64/linux-aarch64/libxmusic_sdk_ffi.so release-files/libxmusic_sdk_ffi-linux-aarch64.so
+          cp release-artifacts/windows/win32-x86-64/xmusic_sdk_ffi.dll release-files/xmusic_sdk_ffi-windows-x86_64.dll
+
+          NOTES="Xmusic Core SDK v${VERSION} (Android AAR 16KB aligned, JVM multi-OS JAR, Apple XCFramework macOS/iOS, Windows/Linux native libs, Web WASM)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* --title "Xmusic Core SDK v${VERSION}" --notes "$NOTES"
+          fi
+
+      - name: Update Package.swift & Swift bindings and tag SemVer for SwiftPM
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+        run: |
+          CHECKSUM="$(tr -d '[:space:]' < release-artifacts/apple/XmusicSdkFFI.xcframework.zip.sha256)"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/XmusicSdkFFI.xcframework.zip"
+          cp release-artifacts/apple/XmusicSdk.swift bindings/apple/Sources/XmusicSdk/XmusicSdk.swift
+          python3 - "$URL" "$CHECKSUM" <<'PY'
+          import re, sys
+          url, checksum = sys.argv[1], sys.argv[2]
+          with open("Package.swift", "r", encoding="utf-8") as f:
+              text = f.read()
+          text = re.sub(r'url:\s*"[^"]+"', f'url: "{url}"', text, count=1)
+          text = re.sub(r'checksum:\s*"[^"]+"', f'checksum: "{checksum}"', text, count=1)
+          with open("Package.swift", "w", encoding="utf-8") as f:
+              f.write(text)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout main
+          git add Package.swift bindings/apple/Sources/XmusicSdk/XmusicSdk.swift
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): publish SwiftPM manifest for ${VERSION} [skip ci]"
+            git push origin main
+          fi
+          git tag -f "${VERSION}" HEAD
+          git push -f origin "refs/tags/${VERSION}"
+
+      - name: Publish Maven repository to maven branch
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          WORK_DIR="$(mktemp -d)"
+          if git ls-remote --exit-code --heads origin maven >/dev/null 2>&1; then
+            git fetch origin maven
+            git worktree add "$WORK_DIR" origin/maven
+            git -C "$WORK_DIR" checkout -B maven
+          else
+            git worktree add --orphan -b maven "$WORK_DIR"
+          fi
+          cp -R release-artifacts/maven/maven-repo/* "$WORK_DIR/"
+          git -C "$WORK_DIR" config user.name "github-actions[bot]"
+          git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$WORK_DIR" add -A
+          if ! git -C "$WORK_DIR" diff --cached --quiet; then
+            git -C "$WORK_DIR" commit -m "chore(maven): publish com.startips.xmusic:xmusic-sdk:${VERSION}"
+            git -C "$WORK_DIR" push origin maven
+          fi
+          git worktree remove --force "$WORK_DIR"

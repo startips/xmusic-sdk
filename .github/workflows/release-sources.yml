@@ -1,0 +1,122 @@
+name: Release Hot-Update Sources
+
+on:
+  push:
+    tags:
+      - 'sources-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Sources plugin SemVer version (e.g. 0.1.0)'
+        required: true
+        default: '0.1.0'
+      notes:
+        description: 'Release notes for hot-update manifest'
+        required: false
+        default: 'Initial 5-platform music sources WASM bundle'
+
+permissions:
+  contents: write
+
+jobs:
+  release-sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+            NOTES="${{ github.event.inputs.notes }}"
+          else
+            VERSION="${GITHUB_REF_NAME#sources-v}"
+            NOTES="Music sources WASM hot-update v${VERSION}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=sources-v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+
+      - name: Install binaryen
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build & optimize xmusic-sources.wasm
+        env:
+          XMUSIC_SOURCES_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir -p dist
+          ./scripts/build-wasm-plugin.sh dist/xmusic-sources.wasm
+
+      - name: Sign & verify Ed25519 hot-update manifest
+        env:
+          XMUSIC_SOURCES_ED25519_PRIVATE_KEY: ${{ secrets.XMUSIC_SOURCES_ED25519_PRIVATE_KEY }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          NOTES: ${{ steps.ver.outputs.notes }}
+        run: |
+          if [[ -z "${XMUSIC_SOURCES_ED25519_PRIVATE_KEY}" ]]; then
+            echo "ERROR: XMUSIC_SOURCES_ED25519_PRIVATE_KEY secret is not configured!" >&2
+            exit 1
+          fi
+          cargo build --release -p xmusic-cli
+          WASM_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/xmusic-sources.wasm"
+          ./target/release/xmusic-cli sign \
+            --wasm dist/xmusic-sources.wasm \
+            --version "$VERSION" \
+            --wasm-url "$WASM_URL" \
+            --min-core "0.1.0" \
+            --notes "$NOTES" \
+            --out dist/manifest.json
+          PUBKEY="$(grep 'DEFAULT_HOT_UPDATE_PUBKEY_B64' crates/xmusic-core/src/hot_update.rs | sed -E 's/.*"([^"]+)".*/\1/')"
+          ./target/release/xmusic-cli verify \
+            --manifest dist/manifest.json \
+            --wasm dist/xmusic-sources.wasm \
+            --pubkey "$PUBKEY"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          NOTES: ${{ steps.ver.outputs.notes }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/xmusic-sources.wasm dist/manifest.json --clobber
+          else
+            gh release create "$TAG" dist/xmusic-sources.wasm dist/manifest.json \
+              --title "Xmusic Sources Hot-Update v${VERSION}" \
+              --notes "$NOTES"
+          fi
+
+      - name: Publish manifest.json to sources-channel branch
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          WORK_DIR="$(mktemp -d)"
+          if git ls-remote --exit-code --heads origin sources-channel >/dev/null 2>&1; then
+            git fetch origin sources-channel
+            git worktree add "$WORK_DIR" origin/sources-channel
+            git -C "$WORK_DIR" checkout -B sources-channel
+          else
+            git worktree add --orphan -b sources-channel "$WORK_DIR"
+          fi
+          cp dist/manifest.json "$WORK_DIR/manifest.json"
+          mkdir -p "$WORK_DIR/history"
+          cp dist/manifest.json "$WORK_DIR/history/manifest-${VERSION}.json"
+          git -C "$WORK_DIR" config user.name "github-actions[bot]"
+          git -C "$WORK_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$WORK_DIR" add -A
+          if ! git -C "$WORK_DIR" diff --cached --quiet; then
+            git -C "$WORK_DIR" commit -m "chore(sources): publish hot-update manifest v${VERSION}"
+            git -C "$WORK_DIR" push origin sources-channel
+          fi
+          git worktree remove --force "$WORK_DIR"

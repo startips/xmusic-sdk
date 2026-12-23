@@ -1,0 +1,19 @@
+[package]
+name = "xmusic-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xmusic-protocol.workspace = true
+aes.workspace = true
+cbc.workspace = true
+ecb.workspace = true
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+num-bigint.workspace = true
+flate2.workspace = true
+base64.workspace = true
+regex.workspace = true
+serde_json.workspace = true
