@@ -65,7 +65,7 @@ if [[ "$SKIP_ANDROID_NDK" != "1" ]]; then
   mkdir -p bindings/android/xmusic-sdk/src/main/jniLibs
   RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384" \
     cargo ndk \
-      -p 26 \
+      --platform 26 \
       -t arm64-v8a \
       -t armeabi-v7a \
       -t x86_64 \
