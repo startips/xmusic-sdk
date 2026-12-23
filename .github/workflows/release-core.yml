@@ -146,8 +146,8 @@ jobs:
         run: |
           IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           IOSSIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot ${IOS_SDK}"
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="-isysroot ${IOSSIM_SDK}"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--target=arm64-apple-ios17.0 -isysroot ${IOS_SDK}"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios17.0-simulator -isysroot ${IOSSIM_SDK}"
           ./scripts/build-apple-xcframework.sh
           cp bindings/apple/Sources/XmusicSdk/XmusicSdk.swift dist/apple/XmusicSdk.swift
       - uses: actions/upload-artifact@v4
@@ -211,9 +211,9 @@ jobs:
           fi
           export ANDROID_NDK_HOME="$NDK_HOME"
           SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/aarch64-linux-android -D__ANDROID_API__=26"
-          export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/arm-linux-androideabi -D__ANDROID_API__=26"
-          export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/x86_64-linux-android -D__ANDROID_API__=26"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 --sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/aarch64-linux-android -D__ANDROID_API__=26"
+          export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--target=armv7a-linux-androideabi26 --sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/arm-linux-androideabi -D__ANDROID_API__=26"
+          export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--target=x86_64-linux-android26 --sysroot=${SYSROOT} -I${SYSROOT}/usr/include -I${SYSROOT}/usr/include/x86_64-linux-android -D__ANDROID_API__=26"
           ./scripts/build-android-maven.sh
           cp target/release/libxmusic_sdk_ffi.so dist/libxmusic_sdk_ffi-linux-x86_64.so
 
