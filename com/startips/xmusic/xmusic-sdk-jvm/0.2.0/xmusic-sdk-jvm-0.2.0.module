@@ -1,0 +1,96 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.startips.xmusic",
+    "module": "xmusic-sdk-jvm",
+    "version": "0.2.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.13"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.15.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "xmusic-sdk-jvm-0.2.0.jar",
+          "url": "xmusic-sdk-jvm-0.2.0.jar",
+          "size": 10725800,
+          "sha512": "62ce2bb2762349a52ba213870e3eb013977bd23506d1247ee51b4b3d56f0041a07c664a21a896680f8d0d6d5dde73acfc41ee675a84ed6d58a048e88e88050d0",
+          "sha256": "51e00f24ee5ad628c0d64c421a11babe07a728498043db71f332fe168858c80d",
+          "sha1": "53dd5d29f1d737646a1af11bc8619cbdffb4f379",
+          "md5": "bc8d64c4c856bed6b7945632b1a020e1"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.15.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "xmusic-sdk-jvm-0.2.0.jar",
+          "url": "xmusic-sdk-jvm-0.2.0.jar",
+          "size": 10725800,
+          "sha512": "62ce2bb2762349a52ba213870e3eb013977bd23506d1247ee51b4b3d56f0041a07c664a21a896680f8d0d6d5dde73acfc41ee675a84ed6d58a048e88e88050d0",
+          "sha256": "51e00f24ee5ad628c0d64c421a11babe07a728498043db71f332fe168858c80d",
+          "sha1": "53dd5d29f1d737646a1af11bc8619cbdffb4f379",
+          "md5": "bc8d64c4c856bed6b7945632b1a020e1"
+        }
+      ]
+    }
+  ]
+}
