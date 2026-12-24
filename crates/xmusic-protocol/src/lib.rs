@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 /// Binary/JSON contract version between `xmusic-core` host and hot-updatable `xmusic-sources.wasm`.
-pub const PROTOCOL_ABI_VERSION: u32 = 1;
+///
+/// - ABI v1: JSON-serialized `WasmHostCall` / `WasmHostReturn`
+/// - ABI v2: Binary-framed `host_call` wire format (zero JSON-array expansion for HTTP/crypto `Vec<u8>`)
+pub const PROTOCOL_ABI_VERSION: u32 = 2;
 
 /// Default rolling manifest channel hosted on the `xmusic-sdk` repository.
 pub const DEFAULT_HOT_UPDATE_MANIFEST_URL: &str =
@@ -710,7 +713,7 @@ pub enum WasmGuestResponse {
     Err(SdkError),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WasmHostCall {
     Http(SdkHttpRequest),
     NowMs,
@@ -727,7 +730,7 @@ pub enum WasmHostCall {
     CryptoZlibInflate { data: Vec<u8> },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WasmHostReturn {
     Http(SdkHttpResponse),
     NowMs(i64),
@@ -736,6 +739,298 @@ pub enum WasmHostReturn {
     OptText(Option<String>),
     Unit,
     Err(SdkError),
+}
+
+// ============================================================================
+// ABI v2 Binary Wire Codec for Host <-> WASM `host_call`
+// ============================================================================
+//
+// Avoids `serde_json` encoding `Vec<u8>` as `[60,33,100,...]` (~4.4x bloat and
+// billions of `wasmi` interpreter instructions on large HTTP bodies / lyrics).
+//
+// Frame layout:
+//   tag = 0x00: [0x00][json bytes]
+//   tag = 0x01: [0x01][meta_len: u32 LE][meta json][raw body bytes] (HTTP req/resp)
+//   tag = 0x02..0x08: compact raw binary frames for `Bytes` and Crypto ops
+
+const WIRE_TAG_JSON: u8 = 0x00;
+const WIRE_TAG_HTTP: u8 = 0x01;
+const WIRE_TAG_BYTES: u8 = 0x02;
+const WIRE_TAG_MD5: u8 = 0x03;
+const WIRE_TAG_SHA1: u8 = 0x04;
+const WIRE_TAG_AES_ECB_ENC: u8 = 0x05;
+const WIRE_TAG_AES_ECB_DEC: u8 = 0x06;
+const WIRE_TAG_AES_CBC_ENC: u8 = 0x07;
+const WIRE_TAG_RSA_NO_PAD: u8 = 0x08;
+
+#[derive(Serialize, Deserialize)]
+struct WireHttpRequestMeta {
+    method: HttpMethod,
+    url: String,
+    #[serde(default)]
+    headers: Vec<HttpHeader>,
+    #[serde(default = "default_timeout_ms")]
+    timeout_ms: u32,
+    #[serde(default)]
+    enforce_ssrf: bool,
+    #[serde(default)]
+    has_body: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireHttpResponseMeta {
+    status_code: u16,
+    #[serde(default)]
+    status_message: String,
+    #[serde(default)]
+    headers: Vec<HttpHeader>,
+    #[serde(default)]
+    final_url: String,
+}
+
+fn wire_read_u32(buf: &[u8], offset: usize) -> SdkResult<usize> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| SdkError::wasm("Wire frame offset overflow"))?;
+    if buf.len() < end {
+        return Err(SdkError::wasm("Truncated wire frame header"));
+    }
+    let arr: [u8; 4] = [buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]];
+    Ok(u32::from_le_bytes(arr) as usize)
+}
+
+fn wire_read_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> SdkResult<&'a [u8]> {
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| SdkError::wasm("Wire frame length overflow"))?;
+    if buf.len() < end {
+        return Err(SdkError::wasm("Truncated wire frame payload"));
+    }
+    Ok(&buf[offset..end])
+}
+
+impl WasmHostCall {
+    pub fn encode_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
+        match self {
+            WasmHostCall::Http(req) => {
+                let meta = WireHttpRequestMeta {
+                    method: req.method,
+                    url: req.url.clone(),
+                    headers: req.headers.clone(),
+                    timeout_ms: req.timeout_ms,
+                    enforce_ssrf: req.enforce_ssrf,
+                    has_body: req.body.is_some(),
+                };
+                let meta_bytes = serde_json::to_vec(&meta)?;
+                let body_bytes = req.body.as_deref().unwrap_or(&[]);
+                let mut out = Vec::with_capacity(5 + meta_bytes.len() + body_bytes.len());
+                out.push(WIRE_TAG_HTTP);
+                out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&meta_bytes);
+                out.extend_from_slice(body_bytes);
+                Ok(out)
+            }
+            WasmHostCall::CryptoZlibInflate { data } => {
+                let mut out = Vec::with_capacity(1 + data.len());
+                out.push(WIRE_TAG_BYTES);
+                out.extend_from_slice(data);
+                Ok(out)
+            }
+            WasmHostCall::CryptoMd5Hex { data } => {
+                let mut out = Vec::with_capacity(1 + data.len());
+                out.push(WIRE_TAG_MD5);
+                out.extend_from_slice(data);
+                Ok(out)
+            }
+            WasmHostCall::CryptoSha1Hex { data } => {
+                let mut out = Vec::with_capacity(1 + data.len());
+                out.push(WIRE_TAG_SHA1);
+                out.extend_from_slice(data);
+                Ok(out)
+            }
+            WasmHostCall::CryptoAesEcbEncrypt { plain, key } => {
+                let mut out = Vec::with_capacity(5 + key.len() + plain.len());
+                out.push(WIRE_TAG_AES_ECB_ENC);
+                out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+                out.extend_from_slice(key);
+                out.extend_from_slice(plain);
+                Ok(out)
+            }
+            WasmHostCall::CryptoAesEcbDecrypt { cipher, key } => {
+                let mut out = Vec::with_capacity(5 + key.len() + cipher.len());
+                out.push(WIRE_TAG_AES_ECB_DEC);
+                out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+                out.extend_from_slice(key);
+                out.extend_from_slice(cipher);
+                Ok(out)
+            }
+            WasmHostCall::CryptoAesCbcEncrypt { plain, key, iv } => {
+                let mut out = Vec::with_capacity(9 + key.len() + iv.len() + plain.len());
+                out.push(WIRE_TAG_AES_CBC_ENC);
+                out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(iv.len() as u32).to_le_bytes());
+                out.extend_from_slice(key);
+                out.extend_from_slice(iv);
+                out.extend_from_slice(plain);
+                Ok(out)
+            }
+            WasmHostCall::CryptoRsaNoPaddingHex {
+                input,
+                pubkey_spki_b64,
+            } => {
+                let pk = pubkey_spki_b64.as_bytes();
+                let mut out = Vec::with_capacity(5 + pk.len() + input.len());
+                out.push(WIRE_TAG_RSA_NO_PAD);
+                out.extend_from_slice(&(pk.len() as u32).to_le_bytes());
+                out.extend_from_slice(pk);
+                out.extend_from_slice(input);
+                Ok(out)
+            }
+            other => {
+                let json = serde_json::to_vec(other)?;
+                let mut out = Vec::with_capacity(1 + json.len());
+                out.push(WIRE_TAG_JSON);
+                out.extend_from_slice(&json);
+                Ok(out)
+            }
+        }
+    }
+
+    pub fn decode_wire(buf: &[u8]) -> SdkResult<Self> {
+        let Some(&tag) = buf.first() else {
+            return Err(SdkError::wasm("Empty host_call wire frame"));
+        };
+        match tag {
+            WIRE_TAG_JSON => serde_json::from_slice(&buf[1..])
+                .map_err(|e| SdkError::wasm(format!("Malformed host_call JSON: {e}"))),
+            WIRE_TAG_HTTP => {
+                let meta_len = wire_read_u32(buf, 1)?;
+                let meta_bytes = wire_read_slice(buf, 5, meta_len)?;
+                let meta: WireHttpRequestMeta = serde_json::from_slice(meta_bytes)
+                    .map_err(|e| SdkError::wasm(format!("Malformed HTTP request meta: {e}")))?;
+                let body = if meta.has_body {
+                    Some(buf[5 + meta_len..].to_vec())
+                } else {
+                    None
+                };
+                Ok(WasmHostCall::Http(SdkHttpRequest {
+                    method: meta.method,
+                    url: meta.url,
+                    headers: meta.headers,
+                    body,
+                    timeout_ms: meta.timeout_ms,
+                    enforce_ssrf: meta.enforce_ssrf,
+                }))
+            }
+            WIRE_TAG_BYTES => Ok(WasmHostCall::CryptoZlibInflate {
+                data: buf[1..].to_vec(),
+            }),
+            WIRE_TAG_MD5 => Ok(WasmHostCall::CryptoMd5Hex {
+                data: buf[1..].to_vec(),
+            }),
+            WIRE_TAG_SHA1 => Ok(WasmHostCall::CryptoSha1Hex {
+                data: buf[1..].to_vec(),
+            }),
+            WIRE_TAG_AES_ECB_ENC => {
+                let key_len = wire_read_u32(buf, 1)?;
+                let key = wire_read_slice(buf, 5, key_len)?.to_vec();
+                let plain = buf[5 + key_len..].to_vec();
+                Ok(WasmHostCall::CryptoAesEcbEncrypt { plain, key })
+            }
+            WIRE_TAG_AES_ECB_DEC => {
+                let key_len = wire_read_u32(buf, 1)?;
+                let key = wire_read_slice(buf, 5, key_len)?.to_vec();
+                let cipher = buf[5 + key_len..].to_vec();
+                Ok(WasmHostCall::CryptoAesEcbDecrypt { cipher, key })
+            }
+            WIRE_TAG_AES_CBC_ENC => {
+                let key_len = wire_read_u32(buf, 1)?;
+                let iv_len = wire_read_u32(buf, 5)?;
+                let key = wire_read_slice(buf, 9, key_len)?.to_vec();
+                let iv_off = 9 + key_len;
+                let iv = wire_read_slice(buf, iv_off, iv_len)?.to_vec();
+                let plain = buf[iv_off + iv_len..].to_vec();
+                Ok(WasmHostCall::CryptoAesCbcEncrypt { plain, key, iv })
+            }
+            WIRE_TAG_RSA_NO_PAD => {
+                let pk_len = wire_read_u32(buf, 1)?;
+                let pk_bytes = wire_read_slice(buf, 5, pk_len)?;
+                let pubkey_spki_b64 = String::from_utf8(pk_bytes.to_vec())
+                    .map_err(|e| SdkError::wasm(format!("Invalid RSA pubkey UTF-8: {e}")))?;
+                let input = buf[5 + pk_len..].to_vec();
+                Ok(WasmHostCall::CryptoRsaNoPaddingHex {
+                    input,
+                    pubkey_spki_b64,
+                })
+            }
+            other => Err(SdkError::wasm(format!(
+                "Unknown host_call wire tag: 0x{other:02x}"
+            ))),
+        }
+    }
+}
+
+impl WasmHostReturn {
+    pub fn encode_wire(&self) -> Result<Vec<u8>, serde_json::Error> {
+        match self {
+            WasmHostReturn::Http(resp) => {
+                let meta = WireHttpResponseMeta {
+                    status_code: resp.status_code,
+                    status_message: resp.status_message.clone(),
+                    headers: resp.headers.clone(),
+                    final_url: resp.final_url.clone(),
+                };
+                let meta_bytes = serde_json::to_vec(&meta)?;
+                let mut out = Vec::with_capacity(5 + meta_bytes.len() + resp.body.len());
+                out.push(WIRE_TAG_HTTP);
+                out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&meta_bytes);
+                out.extend_from_slice(&resp.body);
+                Ok(out)
+            }
+            WasmHostReturn::Bytes(bytes) => {
+                let mut out = Vec::with_capacity(1 + bytes.len());
+                out.push(WIRE_TAG_BYTES);
+                out.extend_from_slice(bytes);
+                Ok(out)
+            }
+            other => {
+                let json = serde_json::to_vec(other)?;
+                let mut out = Vec::with_capacity(1 + json.len());
+                out.push(WIRE_TAG_JSON);
+                out.extend_from_slice(&json);
+                Ok(out)
+            }
+        }
+    }
+
+    pub fn decode_wire(buf: &[u8]) -> SdkResult<Self> {
+        let Some(&tag) = buf.first() else {
+            return Err(SdkError::wasm("Empty host_return wire frame"));
+        };
+        match tag {
+            WIRE_TAG_JSON => serde_json::from_slice(&buf[1..])
+                .map_err(|e| SdkError::wasm(format!("Malformed host_return JSON: {e}"))),
+            WIRE_TAG_HTTP => {
+                let meta_len = wire_read_u32(buf, 1)?;
+                let meta_bytes = wire_read_slice(buf, 5, meta_len)?;
+                let meta: WireHttpResponseMeta = serde_json::from_slice(meta_bytes)
+                    .map_err(|e| SdkError::wasm(format!("Malformed HTTP response meta: {e}")))?;
+                let body = buf[5 + meta_len..].to_vec();
+                Ok(WasmHostReturn::Http(SdkHttpResponse {
+                    status_code: meta.status_code,
+                    status_message: meta.status_message,
+                    headers: meta.headers,
+                    body,
+                    final_url: meta.final_url,
+                }))
+            }
+            WIRE_TAG_BYTES => Ok(WasmHostReturn::Bytes(buf[1..].to_vec())),
+            other => Err(SdkError::wasm(format!(
+                "Unknown host_return wire tag: 0x{other:02x}"
+            ))),
+        }
+    }
 }
 
 // ============================================================================
@@ -883,4 +1178,118 @@ pub fn parse_datetime_ymdhms_to_ms(raw: &str) -> i64 {
     let days = era * 146_097 + doe as i64 - 719_468;
     let secs = days * 86_400 + hh * 3600 + mm * 60 + ss - 8 * 3600;
     secs * 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_codec_roundtrips_all_host_calls_and_returns() {
+        let calls = vec![
+            WasmHostCall::Http(SdkHttpRequest {
+                method: HttpMethod::Get,
+                url: "https://example.com/a".to_string(),
+                headers: vec![HttpHeader::new("User-Agent", "Xmusic")],
+                body: None,
+                timeout_ms: 15_000,
+                enforce_ssrf: false,
+            }),
+            WasmHostCall::Http(SdkHttpRequest {
+                method: HttpMethod::Post,
+                url: "https://example.com/b".to_string(),
+                headers: vec![HttpHeader::new("Content-Type", "application/octet-stream")],
+                body: Some(vec![0, 1, 2, 254, 255]),
+                timeout_ms: 8_000,
+                enforce_ssrf: true,
+            }),
+            WasmHostCall::Http(SdkHttpRequest {
+                method: HttpMethod::Post,
+                url: "https://example.com/empty".to_string(),
+                headers: vec![],
+                body: Some(vec![]),
+                timeout_ms: 5_000,
+                enforce_ssrf: false,
+            }),
+            WasmHostCall::NowMs,
+            WasmHostCall::RandomBytes { len: 32 },
+            WasmHostCall::KvGet {
+                key: "k1".to_string(),
+            },
+            WasmHostCall::KvSet {
+                key: "k1".to_string(),
+                value: "v1".to_string(),
+            },
+            WasmHostCall::KvRemovePrefix {
+                prefix: "p_".to_string(),
+            },
+            WasmHostCall::CryptoAesEcbEncrypt {
+                plain: b"hello".to_vec(),
+                key: b"0123456789abcdef".to_vec(),
+            },
+            WasmHostCall::CryptoAesEcbDecrypt {
+                cipher: vec![0xAA; 32],
+                key: b"0123456789abcdef".to_vec(),
+            },
+            WasmHostCall::CryptoAesCbcEncrypt {
+                plain: b"secret".to_vec(),
+                key: b"0123456789abcdef".to_vec(),
+                iv: b"fedcba9876543210".to_vec(),
+            },
+            WasmHostCall::CryptoRsaNoPaddingHex {
+                input: vec![1, 2, 3, 4],
+                pubkey_spki_b64: "MIIBIjANBgkq".to_string(),
+            },
+            WasmHostCall::CryptoMd5Hex {
+                data: b"md5-input".to_vec(),
+            },
+            WasmHostCall::CryptoSha1Hex {
+                data: b"sha1-input".to_vec(),
+            },
+            WasmHostCall::CryptoZlibInflate {
+                data: vec![0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+            },
+        ];
+
+        for call in calls {
+            let encoded = call.encode_wire().expect("encode call");
+            let decoded = WasmHostCall::decode_wire(&encoded).expect("decode call");
+            assert_eq!(decoded, call);
+        }
+
+        let big_body: Vec<u8> = (0..2_000_000u32).map(|i| (i & 0xFF) as u8).collect();
+        let big_http = WasmHostReturn::Http(SdkHttpResponse {
+            status_code: 200,
+            status_message: "OK".to_string(),
+            headers: vec![HttpHeader::new("Content-Type", "text/html")],
+            body: big_body.clone(),
+            final_url: "https://example.com/big".to_string(),
+        });
+        let big_encoded = big_http.encode_wire().expect("encode big http");
+        // Verify near-1:1 framing overhead (not 4.4x JSON integer array bloat)
+        assert!(big_encoded.len() < big_body.len() + 512);
+        assert_eq!(WasmHostReturn::decode_wire(&big_encoded).unwrap(), big_http);
+
+        let returns = vec![
+            WasmHostReturn::NowMs(1_766_000_000_000),
+            WasmHostReturn::Bytes(vec![0, 127, 128, 255]),
+            WasmHostReturn::Text("abc".to_string()),
+            WasmHostReturn::OptText(Some("val".to_string())),
+            WasmHostReturn::OptText(None),
+            WasmHostReturn::Unit,
+            WasmHostReturn::Err(SdkError::network("boom")),
+        ];
+        for ret in returns {
+            let encoded = ret.encode_wire().expect("encode ret");
+            let decoded = WasmHostReturn::decode_wire(&encoded).expect("decode ret");
+            assert_eq!(decoded, ret);
+        }
+
+        assert!(WasmHostCall::decode_wire(&[]).is_err());
+        assert!(WasmHostCall::decode_wire(&[0xFF]).is_err());
+        assert!(WasmHostCall::decode_wire(&[WIRE_TAG_HTTP, 10, 0, 0, 0, b'{']).is_err());
+        assert!(WasmHostReturn::decode_wire(&[]).is_err());
+        assert!(WasmHostReturn::decode_wire(&[0xFF]).is_err());
+        assert!(WasmHostReturn::decode_wire(&[WIRE_TAG_HTTP, 10, 0, 0, 0, b'{']).is_err());
+    }
 }

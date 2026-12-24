@@ -1,6 +1,6 @@
 # Xmusic SDK Architecture & Hot-Update Specification
 
-## 1. Host <-> WASM Plugin ABI (`PROTOCOL_ABI_VERSION = 1`)
+## 1. Host <-> WASM Plugin ABI (`PROTOCOL_ABI_VERSION = 2`)
 
 The built-in 5 music platform implementations (`crates/xmusic-sources`) compile to a standalone `wasm32-unknown-unknown` binary (`xmusic-sources.wasm`).
 
@@ -11,18 +11,18 @@ The built-in 5 music platform implementations (`crates/xmusic-sources`) compile 
 - `xmusic_invoke(req_ptr: i32, req_len: i32) -> i64`: executes a serialized `WasmGuestRequest` and returns packed `((resp_ptr as u64) << 32) | (resp_len as u64)` pointing to a serialized `WasmGuestResponse`
 
 ### Host Imports (`module = "xmusic_host"`)
-- `host_call(req_ptr: i32, req_len: i32) -> i64`: executes a serialized `WasmHostCall` (`Http`, `NowMs`, `RandomBytes`, `KvGet`/`KvSet`/`KvRemovePrefix`, `CryptoAes*`, `CryptoRsaNoPaddingHex`, `CryptoMd5Hex`, `CryptoSha1Hex`, `CryptoZlibInflate`), allocates the serialized `WasmHostReturn` inside guest memory via `xmusic_alloc`, and returns packed `(ptr << 32) | len`.
+- `host_call(req_ptr: i32, req_len: i32) -> i64`: executes a binary-framed `WasmHostCall` (`Http`, `NowMs`, `RandomBytes`, `KvGet`/`KvSet`/`KvRemovePrefix`, `CryptoAes*`, `CryptoRsaNoPaddingHex`, `CryptoMd5Hex`, `CryptoSha1Hex`, `CryptoZlibInflate`), allocates the binary-framed `WasmHostReturn` inside guest memory via `xmusic_alloc`, and returns packed `(ptr << 32) | len`. HTTP bodies and binary crypto payloads transfer as raw bytes (`tag 0x01..0x08`) instead of JSON byte arrays, avoiding ~4.4x expansion and interpreter overhead.
 
 ### Concurrency Model
 - `wasmi::Module` is compiled once and shared immutably via `Arc<CompiledWasmBundle>`.
-- Every invocation spins up a fresh lightweight `wasmi::Store` with a `200_000_000` instruction fuel budget, guaranteeing full isolation and safe parallel execution across all 5 sources during `search_aggregated` and `find_other_sources`.
+- Every invocation spins up a fresh lightweight `wasmi::Store` with a `2_000_000_000` instruction fuel budget, guaranteeing full isolation and safe parallel execution across all 5 sources during `search_aggregated` and `find_other_sources`.
 
 ## 2. Hot-Update Security Model (`manifest.json`)
 
 ```json
 {
   "schema_version": 1,
-  "abi_version": 1,
+  "abi_version": 2,
   "sources_version": "0.1.0",
   "min_core_version": "0.1.0",
   "wasm_url": "https://github.com/startips/xmusic-sdk/releases/download/sources-v0.1.0/xmusic-sources.wasm",

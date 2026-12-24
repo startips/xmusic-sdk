@@ -80,7 +80,8 @@ pub fn normalize_kg_cover(raw: Option<&str>, size: i32) -> Option<String> {
         trimmed
             .replace("{size}", &size.to_string())
             .replace("http://imge.kugou.com/", "https://imge.kugou.com/")
-            .replace("http://singerimg.kugou.com/", "https://singerimg.kugou.com/"),
+            .replace("http://singerimg.kugou.com/", "https://singerimg.kugou.com/")
+            .replace("http://c1.kgimg.com/", "https://c1.kgimg.com/"),
     )
 }
 
@@ -656,7 +657,14 @@ pub async fn get_song_lists<H: SourceHost + ?Sized>(
                 img: normalize_kg_cover(raw_img.as_deref(), 400),
                 play_count: Some(pc_str),
                 time: get_opt_str(it, "publish_time").unwrap_or_else(|| get_str(it, "publishtime")),
-                total: get_i32(it, "songcount", 0),
+                total: {
+                    let c = get_i32(it, "songcount", 0);
+                    if c > 0 {
+                        c
+                    } else {
+                        get_i32(it, "song_count", 0)
+                    }
+                },
                 desc: get_opt_str(it, "intro"),
                 source: "kg".to_string(),
             }
@@ -671,206 +679,173 @@ pub async fn get_song_lists<H: SourceHost + ?Sized>(
     })
 }
 
-async fn fetch_music_infos_by_hashes<H: SourceHost + ?Sized>(
-    host: &H,
-    hashes: &[String],
-) -> SdkResult<Vec<MusicTrack>> {
-    let mut dedup_seen = HashSet::new();
-    let dedup: Vec<&String> = hashes
-        .iter()
-        .filter(|h| !h.trim().is_empty() && dedup_seen.insert((*h).clone()))
-        .collect();
-    let url = "http://gateway.kugou.com/v2/album_audio/audio";
-    let headers = [
-        ("KG-THash", "13a3164"),
-        ("KG-RC", "1"),
-        ("KG-Fake", "0"),
-        ("KG-RF", "00869891"),
-        ("User-Agent", "Android712-AndroidPhone-11451-376-0-FeeCacheUpdate-wifi"),
-        ("x-router", "kmr.service.kugou.com"),
-    ];
+fn extract_special_id(raw: &str) -> String {
+    static LIST_LINK_RXP: OnceLock<Regex> = OnceLock::new();
+    let link_re =
+        LIST_LINK_RXP.get_or_init(|| Regex::new(r"/special/single/(\d+)").unwrap());
 
-    let mut seen_ids = HashSet::new();
-    let mut tracks = Vec::new();
-    for chunk in dedup.chunks(100) {
-        let data_arr: Vec<Value> = chunk.iter().map(|h| json!({ "hash": h })).collect();
-        let payload = json!({
-            "area_code": "1",
-            "show_privilege": 1,
-            "show_album_info": "1",
-            "is_publish": "",
-            "appid": 1005,
-            "clientver": 11451,
-            "mid": "1",
-            "dfid": "-",
-            "clienttime": host.now_ms(),
-            "key": "OIlwieks28dk2k092lksi2UIkp",
-            "fields": "album_info,author_name,audio_info,ori_audio_name,base,songname,trans_param",
-            "data": data_arr,
-        })
-        .to_string();
-        let body = parse_json_body(&http_post_json(host, url, &payload, &headers).await?)?;
-        let batch = body
-            .get("data")
-            .and_then(|v| v.as_array())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        for entry in batch {
-            let item = entry
-                .as_array()
-                .and_then(|a| a.first())
-                .unwrap_or(entry);
-            let Some(audio_info) = item.get("audio_info") else {
-                continue;
-            };
-            let audio_id = get_str(audio_info, "audio_id").trim().to_string();
-            let hash = get_str(audio_info, "hash").trim().to_string();
-            if audio_id.is_empty() || hash.is_empty() || !seen_ids.insert(audio_id.clone()) {
-                continue;
-            }
-            let mut quals = Vec::new();
-            let s128 = get_i64(audio_info, "filesize", 0);
-            if s128 > 0 {
-                quals.push(QualityInfo::new(
-                    "128k",
-                    format_file_size(Some(s128)),
-                    Some(hash.clone()),
-                ));
-            }
-            let s320 = get_i64(audio_info, "filesize_320", 0);
-            let h320 = get_str(audio_info, "hash_320");
-            if s320 > 0 && !h320.trim().is_empty() {
-                quals.push(QualityInfo::new("320k", format_file_size(Some(s320)), Some(h320)));
-            }
-            let s_flac = get_i64(audio_info, "filesize_flac", 0);
-            let h_flac = get_str(audio_info, "hash_flac");
-            if s_flac > 0 && !h_flac.trim().is_empty() {
-                quals.push(QualityInfo::new(
-                    "flac",
-                    format_file_size(Some(s_flac)),
-                    Some(h_flac),
-                ));
-            }
-            let s_high = get_i64(audio_info, "filesize_high", 0);
-            let h_high = get_str(audio_info, "hash_high");
-            if s_high > 0 && !h_high.trim().is_empty() {
-                quals.push(QualityInfo::new(
-                    "flac24bit",
-                    format_file_size(Some(s_high)),
-                    Some(h_high),
-                ));
-            }
-            let dur_ms = get_i64(audio_info, "timelength", 0);
-            let album_info = item.get("album_info");
-            tracks.push(MusicTrack {
-                id: format!("{audio_id}_{hash}"),
-                source: "kg".to_string(),
-                song_id: audio_id,
-                name: decode_html_entities(&get_str(item, "songname")),
-                singer: decode_html_entities(&get_str(item, "author_name")),
-                album_name: decode_html_entities(
-                    &album_info.map(|a| get_str(a, "album_name")).unwrap_or_default(),
-                ),
-                album_id: album_info
-                    .and_then(|a| get_opt_str(a, "album_id"))
-                    .filter(|s| s != "0"),
-                interval: if dur_ms > 0 {
-                    format_play_time(dur_ms as f64 / 1000.0)
-                } else {
-                    String::new()
-                },
-                duration_sec: dur_ms as f64 / 1000.0,
-                img: extract_kg_cover(item, 400),
-                qualities: quals,
-                hash: Some(hash),
-                str_media_mid: None,
-                album_mid: None,
-                tx_song_id: None,
-                copyright_id: None,
-                lrc_url: None,
-                mrc_url: None,
-                trc_url: None,
-            });
-        }
+    let trimmed = raw.trim();
+    if let Some(caps) = link_re.captures(trimmed) {
+        return caps[1].to_string();
     }
-    Ok(tracks)
+    if let Some(rest) = trimmed.strip_prefix("id_") {
+        return rest.trim().to_string();
+    }
+    trimmed.to_string()
+}
+
+fn parse_special_song_track(item: &Value) -> Option<MusicTrack> {
+    let hash = get_str(item, "hash").trim().to_string();
+    let audio_id = get_opt_str(item, "audio_id")
+        .filter(|s| s != "0")
+        .or_else(|| get_opt_str(item, "album_audio_id").filter(|s| s != "0"))
+        .unwrap_or_default();
+    if hash.is_empty() || audio_id.is_empty() {
+        return None;
+    }
+
+    let mut quals = Vec::new();
+    let f128 = get_i64(item, "filesize", 0);
+    if f128 > 0 {
+        quals.push(QualityInfo::new(
+            "128k",
+            format_file_size(Some(f128)),
+            Some(hash.clone()),
+        ));
+    }
+    let f320 = get_i64(item, "320filesize", 0);
+    let h320 = get_str(item, "320hash");
+    if f320 > 0 && !h320.trim().is_empty() {
+        quals.push(QualityInfo::new("320k", format_file_size(Some(f320)), Some(h320)));
+    }
+    let f_sq = get_i64(item, "sqfilesize", 0);
+    let h_sq = get_str(item, "sqhash");
+    if f_sq > 0 && !h_sq.trim().is_empty() {
+        quals.push(QualityInfo::new("flac", format_file_size(Some(f_sq)), Some(h_sq)));
+    }
+    let f_hi = get_i64(item, "filesize_high", 0);
+    let h_hi = get_str(item, "hash_high");
+    if f_hi > 0 && !h_hi.trim().is_empty() {
+        quals.push(QualityInfo::new(
+            "flac24bit",
+            format_file_size(Some(f_hi)),
+            Some(h_hi),
+        ));
+    }
+
+    let raw_filename = decode_html_entities(&get_str(item, "filename"));
+    let (singer, name) = if let Some((s, n)) = raw_filename.split_once(" - ") {
+        (s.trim().to_string(), n.trim().to_string())
+    } else {
+        let fallback_singer = join_key(item.get("authors"), "author_name");
+        let fallback_name = decode_html_entities(
+            &get_opt_str(item, "songname").unwrap_or_else(|| raw_filename.clone()),
+        );
+        (fallback_singer, fallback_name.trim().to_string())
+    };
+    let dur_sec = get_i32(item, "duration", 0);
+
+    Some(MusicTrack {
+        id: format!("{audio_id}_{hash}"),
+        source: "kg".to_string(),
+        song_id: audio_id,
+        name,
+        singer,
+        album_name: decode_html_entities(&get_str(item, "remark")),
+        album_id: get_opt_str(item, "album_id").filter(|s| s != "0"),
+        interval: if dur_sec > 0 {
+            format_play_time(dur_sec as f64)
+        } else {
+            String::new()
+        },
+        duration_sec: dur_sec as f64,
+        img: extract_kg_cover(item, 400),
+        qualities: quals,
+        hash: Some(hash),
+        str_media_mid: None,
+        album_mid: None,
+        tx_song_id: None,
+        copyright_id: None,
+        lrc_url: None,
+        mrc_url: None,
+        trc_url: None,
+    })
 }
 
 pub async fn get_song_list_detail<H: SourceHost + ?Sized>(
     host: &H,
     id: &str,
-    _page: i32,
+    page: i32,
 ) -> SdkResult<SongListDetailResult> {
-    static LIST_DATA_RXP: OnceLock<Regex> = OnceLock::new();
-    static LIST_INFO_RXP: OnceLock<Regex> = OnceLock::new();
-    static LIST_LINK_RXP: OnceLock<Regex> = OnceLock::new();
-    let data_re = LIST_DATA_RXP.get_or_init(|| Regex::new(r"global\.data\s*=\s*(\[.+\]);").unwrap());
-    let info_re = LIST_INFO_RXP.get_or_init(|| {
-        Regex::new(r#"(?s)global\s*=\s*\{.+?name:\s*"(.+?)".+?pic:\s*"(.+?)".+?\};"#).unwrap()
-    });
-    let link_re =
-        LIST_LINK_RXP.get_or_init(|| Regex::new(r"^.+?/(\d+)\.html(?:\?.*|&.*$|#.*$|$)").unwrap());
-
-    let mut special_id = id.trim().to_string();
-    if special_id.contains("special/single/") {
-        special_id = link_re.replace(&special_id, "$1").into_owned();
-    } else if let Some(rest) = special_id.strip_prefix("id_") {
-        special_id = rest.to_string();
+    let special_id = extract_special_id(id);
+    if special_id.is_empty() {
+        return Err(SdkError::invalid_input("Missing kg playlist id"));
     }
-    let html = http_get_text(
-        host,
-        &format!("http://www2.kugou.kugou.com/yueku/v9/special/single/{special_id}-5-9999.html"),
-        &[],
-    )
-    .await?
-    .body_text();
 
-    let data_match = data_re
-        .captures(&html)
-        .ok_or_else(|| SdkError::parse("Failed to parse kg playlist HTML"))?;
-    let raw_arr: Value = serde_json::from_str(&data_match[1])
-        .map_err(|e| SdkError::parse(format!("Failed to parse kg playlist JSON: {e}")))?;
-    let hashes: Vec<String> = raw_arr
-        .as_array()
+    let safe_page = page.max(1);
+    let limit = 100;
+    let songs_url = format!(
+        "http://mobilecdnbj.kugou.com/api/v3/special/song?specialid={special_id}&page={safe_page}&pagesize={limit}&plat=0&version=9108&area_code=1"
+    );
+    let songs_body = parse_json_body(&http_get_text(host, &songs_url, &[]).await?)?;
+    if get_i32(&songs_body, "errcode", -1) != 0 {
+        return Err(SdkError::parse("Failed to load kg playlist songs"));
+    }
+    let data = songs_body.get("data").unwrap_or(&Value::Null);
+    let info_arr = data
+        .get("info")
+        .and_then(|v| v.as_array())
         .map(Vec::as_slice)
-        .unwrap_or(&[])
-        .iter()
-        .map(|v| get_str(v, "hash"))
-        .collect();
-    let tracks = fetch_music_infos_by_hashes(host, &hashes).await?;
+        .unwrap_or(&[]);
+    let mut seen_ids = HashSet::with_capacity(info_arr.len());
+    let mut tracks = Vec::with_capacity(info_arr.len());
+    for item in info_arr {
+        if let Some(track) = parse_special_song_track(item) {
+            if seen_ids.insert(track.id.clone()) {
+                tracks.push(track);
+            }
+        }
+    }
+    let total = get_i32(data, "total", tracks.len() as i32);
 
-    let (name, pic) = match info_re.captures(&html) {
-        Some(m) => (
-            decode_html_entities(&m[1]),
-            if m[2].trim().is_empty() {
-                None
-            } else {
-                Some(m[2].to_string())
-            },
-        ),
-        None => (String::new(), None),
-    };
-    let desc_prefix = r#"<div class="pc_specail_text pc_singer_tab_content" id="specailIntroduceWrap">"#;
-    let desc = html.find(desc_prefix).and_then(|idx| {
-        let after = &html[idx + desc_prefix.len()..];
-        let end = after.find("</div>")?;
-        Some(decode_html_entities(&after[..end]).trim().to_string())
-    });
-
-    let total = tracks.len() as i32;
-    Ok(SongListDetailResult {
-        list: tracks,
-        page: 1,
-        limit: 10000,
-        total,
-        source: "kg".to_string(),
-        info: SongListDetailInfo {
-            name,
-            img: pic,
-            desc,
+    let info_url = format!(
+        "http://mobilecdnbj.kugou.com/api/v3/special/info?specialid={special_id}"
+    );
+    let info = match http_get_text(host, &info_url, &[])
+        .await
+        .and_then(|r| parse_json_body(&r))
+    {
+        Ok(ib) if get_i32(&ib, "errcode", -1) == 0 => {
+            let d = ib.get("data").unwrap_or(&Value::Null);
+            let play_count = get_i64(d, "playcount", 0);
+            SongListDetailInfo {
+                name: decode_html_entities(&get_str(d, "specialname")),
+                img: normalize_kg_cover(get_opt_str(d, "imgurl").as_deref(), 400),
+                desc: get_opt_str(d, "intro").map(|s| decode_html_entities(s.trim())),
+                author: decode_html_entities(&get_str(d, "nickname")),
+                play_count: if play_count > 0 {
+                    Some(format_play_count(play_count))
+                } else {
+                    None
+                },
+            }
+        }
+        _ => SongListDetailInfo {
+            name: String::new(),
+            img: None,
+            desc: None,
             author: String::new(),
             play_count: None,
         },
+    };
+
+    Ok(SongListDetailResult {
+        list: tracks,
+        page: safe_page,
+        limit,
+        total,
+        source: "kg".to_string(),
+        info,
     })
 }
 

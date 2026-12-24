@@ -59,12 +59,12 @@ struct WasmGuestHost;
 
 impl WasmGuestHost {
     fn call_host(&self, call: &WasmHostCall) -> SdkResult<WasmHostReturn> {
-        let payload = serde_json::to_vec(call)
-            .map_err(|e| SdkError::wasm(format!("Serialize host call failed: {e}")))?;
+        let payload = call
+            .encode_wire()
+            .map_err(|e| SdkError::wasm(format!("Encode host call failed: {e}")))?;
         let packed = unsafe { host_call(payload.as_ptr() as i32, payload.len() as i32) };
         let resp_bytes = unpack_and_take_bytes(packed);
-        let ret: WasmHostReturn = serde_json::from_slice(&resp_bytes)
-            .map_err(|e| SdkError::wasm(format!("Deserialize host return failed: {e}")))?;
+        let ret = WasmHostReturn::decode_wire(&resp_bytes)?;
         match ret {
             WasmHostReturn::Err(e) => Err(e),
             other => Ok(other),

@@ -211,12 +211,16 @@ fn handle_host_call(caller: &mut Caller<'_, WasmHostState>, req_ptr: i32, req_le
         return 0;
     }
 
-    let result: WasmHostReturn = match serde_json::from_slice::<WasmHostCall>(&req_buf) {
+    let result: WasmHostReturn = match WasmHostCall::decode_wire(&req_buf) {
         Ok(call) => execute_host_call(caller.data(), call),
-        Err(e) => WasmHostReturn::Err(SdkError::wasm(format!("Malformed host_call: {e}"))),
+        Err(e) => WasmHostReturn::Err(e),
     };
 
-    let resp_bytes = serde_json::to_vec(&result).unwrap_or_else(|_| b"{}".to_vec());
+    let resp_bytes = result.encode_wire().unwrap_or_else(|e| {
+        WasmHostReturn::Err(SdkError::wasm(format!("Encode host return failed: {e}")))
+            .encode_wire()
+            .unwrap_or_default()
+    });
     let Some(Extern::Func(alloc_func)) = caller.get_export("xmusic_alloc") else {
         return 0;
     };

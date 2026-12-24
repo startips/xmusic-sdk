@@ -72,7 +72,7 @@ fn wasmi_loads_builtin_plugin_and_runs_all_5_sources() {
         "u.y.qq.com/cgi-bin/musics.fcg",
         r#"{"code":0,"music.search.SearchCgiService":{"code":0,"data":{"meta":{"sum":1},"body":{"song":{"list":[{"id":97773,"mid":"0039MnYb0qxYhV","title":"晴天","interval":269,"singer":[{"name":"周杰伦","mid":"0025NhlN2yWrP4"}],"album":{"name":"叶惠美","mid":"000MkMni19ClKG"},"file":{"media_mid":"0039MnYb0qxYhV","size_128mp3":4312345,"size_320mp3":10780000,"size_flac":32000000}}]}}}}}"#,
     );
-    // KG search mock + search tips mock
+    // KG search mock + search tips mock + playlist detail mocks
     http.add_contains(
         "songsearch.kugou.com/song_search_v2",
         r#"{"error_code":0,"data":{"total":1,"lists":[{"Audioid":1001,"FileHash":"AABBCCDD","OriSongName":"晴天","Suffix":"","Singers":[{"name":"周杰伦"}],"AlbumName":"叶惠美","AlbumID":1,"Duration":269,"FileSize":4200000,"SQFileSize":31000000,"SQFileHash":"SQHASH11","Image":"http://imge.kugou.com/{size}/cover.jpg"}]}}"#,
@@ -80,6 +80,14 @@ fn wasmi_loads_builtin_plugin_and_runs_all_5_sources() {
     http.add_contains(
         "searchtip.kugou.com/getSearchTip",
         r#"{"status":1,"error_code":0,"data":[{"RecordDatas":[{"HintInfo":"晴天"},{"HintInfo":"晴天 周杰伦"},{"HintInfo":"晴天"}]}]}"#,
+    );
+    http.add_contains(
+        "mobilecdnbj.kugou.com/api/v3/special/song",
+        r#"{"errcode":0,"status":1,"data":{"total":473,"info":[{"hash":"942D247FD23431C128FD04D5B63D784F","audio_id":1109365935,"album_audio_id":994713512,"album_id":"217524132","filename":"祁隆 - 悟人生","remark":"悟人生","duration":266,"filesize":4266719,"320hash":"9B97930D6BB1AF76152ABE8AAB01A80A","320filesize":10666510,"sqhash":"6E771620242EF4196908E828DB7C55D6","sqfilesize":27395599,"trans_param":{"union_cover":"http://imge.kugou.com/stdmusic/{size}/cover.jpg"}}]}}"#,
+    );
+    http.add_contains(
+        "mobilecdnbj.kugou.com/api/v3/special/info",
+        r#"{"errcode":0,"status":1,"data":{"specialid":636158,"specialname":"抖音热歌","nickname":"泪已成海","playcount":1250000,"intro":"精选热歌","imgurl":"http://c1.kgimg.com/custom/{size}/list.jpg"}}"#,
     );
     // MG search mock
     http.add_contains(
@@ -126,6 +134,40 @@ fn wasmi_loads_builtin_plugin_and_runs_all_5_sources() {
             .unwrap(),
         Some("123456".to_string())
     );
+
+    // KG paginated playlist detail via mobile API (supports id_ prefix & full URL)
+    let kg_detail = sdk
+        .get_song_list_detail("kg", "id_636158", 1)
+        .expect("kg playlist detail");
+    assert_eq!(kg_detail.source, "kg");
+    assert_eq!(kg_detail.page, 1);
+    assert_eq!(kg_detail.limit, 100);
+    assert_eq!(kg_detail.total, 473);
+    assert_eq!(kg_detail.info.name, "抖音热歌");
+    assert_eq!(kg_detail.info.author, "泪已成海");
+    assert_eq!(kg_detail.info.play_count.as_deref(), Some("125.0万"));
+    assert_eq!(
+        kg_detail.info.img.as_deref(),
+        Some("https://c1.kgimg.com/custom/400/list.jpg")
+    );
+    assert_eq!(kg_detail.list.len(), 1);
+    assert_eq!(kg_detail.list[0].name, "悟人生");
+    assert_eq!(kg_detail.list[0].singer, "祁隆");
+    assert_eq!(kg_detail.list[0].id, "1109365935_942D247FD23431C128FD04D5B63D784F");
+    assert_eq!(kg_detail.list[0].qualities.len(), 3);
+    assert_eq!(
+        kg_detail.list[0].img.as_deref(),
+        Some("https://imge.kugou.com/stdmusic/400/cover.jpg")
+    );
+    let kg_url_detail = sdk
+        .get_song_list_detail(
+            "kg",
+            "http://www2.kugou.kugou.com/yueku/v9/special/single/636158-5-9999.html",
+            2,
+        )
+        .expect("kg playlist detail from url");
+    assert_eq!(kg_url_detail.page, 2);
+    assert_eq!(kg_url_detail.list.len(), 1);
 }
 
 #[test]
@@ -184,6 +226,17 @@ fn hot_update_ed25519_verify_swap_persist_tamper_reject_and_rollback() {
     let mut bad_wasm = updated_wasm.clone();
     bad_wasm[0] ^= 0xFF;
     assert!(sdk.apply_hot_update_bytes(&manifest_json, &bad_wasm).is_err());
+
+    // 2.5 Reject ABI-incompatible manifest (e.g. legacy ABI v1 on ABI v2 core)
+    let mut old_abi_manifest = manifest.clone();
+    old_abi_manifest.abi_version = PROTOCOL_ABI_VERSION - 1;
+    let old_abi_sig = signing_key.sign(&old_abi_manifest.canonical_signing_message());
+    old_abi_manifest.signature_ed25519_b64 = b64_encode(&old_abi_sig.to_bytes());
+    let old_abi_json = serde_json::to_string(&old_abi_manifest).unwrap();
+    let abi_err = sdk
+        .apply_hot_update_bytes(&old_abi_json, &updated_wasm)
+        .unwrap_err();
+    assert!(matches!(abi_err, SdkError::HotUpdateAbiIncompatible { .. }));
 
     // 3. Apply valid signed hot update via remote manifest URL
     let outcome = sdk.check_and_apply_hot_update(None).unwrap();
@@ -307,4 +360,47 @@ send(EVENT_NAMES.inited, {
         .unwrap();
     assert_eq!(matcher_res.len(), 1);
     assert_eq!(matcher_res[0].id, "wy_99");
+}
+
+#[test]
+fn binary_host_call_framing_handles_multi_megabyte_http_responses_within_fuel() {
+    let http = Arc::new(RoutingMockHttp::new());
+
+    // Build a >2.2 MiB JSON payload with 600 tracks to prove binary host_call framing
+    // handles multi-megabyte HTTP bodies inside wasmi without exhausting fuel.
+    let mut items = String::with_capacity(2_400_000);
+    items.push_str(r#"{"errcode":0,"status":1,"data":{"total":600,"info":["#);
+    let padding = "x".repeat(3200);
+    for i in 0..600 {
+        if i > 0 {
+            items.push(',');
+        }
+        items.push_str(&format!(
+            r#"{{"hash":"{:032X}","audio_id":{},"album_id":"{}","filename":"歌手{} - 歌曲{}","remark":"专辑{}","duration":210,"filesize":4000000,"320hash":"{:032X}","320filesize":9000000,"brief":"{}"}}"#,
+            i + 1,
+            10000 + i,
+            20000 + i,
+            i,
+            i,
+            i,
+            i + 100000,
+            padding
+        ));
+    }
+    items.push_str("]}}");
+    assert!(items.len() > 2_000_000, "payload must exceed 2 MiB");
+
+    http.add_contains("mobilecdnbj.kugou.com/api/v3/special/song", items.into_bytes());
+    http.add_contains(
+        "mobilecdnbj.kugou.com/api/v3/special/info",
+        r#"{"errcode":0,"status":1,"data":{"specialid":999,"specialname":"超大歌单","nickname":"tester","playcount":50000,"intro":"2MB test","imgurl":"http://imge.kugou.com/soft/collection/{size}/a.jpg"}}"#,
+    );
+
+    let sdk = XmusicSdk::new(http, XmusicSdkConfig::default()).unwrap();
+    let res = sdk
+        .get_song_list_detail("kg", "id_999", 1)
+        .expect("2 MiB HTTP response must succeed cleanly in wasmi");
+    assert_eq!(res.list.len(), 600);
+    assert_eq!(res.total, 600);
+    assert_eq!(res.info.name, "超大歌单");
 }

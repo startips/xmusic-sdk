@@ -307,6 +307,19 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
                     Err(e) => format!("ERR ({e})"),
                 }
             );
+            if let Ok(page) = &lists {
+                if let Some(first_list) = page.list.first() {
+                    let detail = sdk.get_song_list_detail(&src, &first_list.id, 1);
+                    println!(
+                        "    [{src}] song_list_detail({}): {}",
+                        first_list.name,
+                        match detail {
+                            Ok(d) => format!("OK ({} tracks, total={})", d.list.len(), d.total),
+                            Err(e) => format!("ERR ({e})"),
+                        }
+                    );
+                }
+            }
             if let Some(track) = sample_tracks.iter().find(|t| t.source == src) {
                 println!(
                     "    [{src}] lyric: {}",

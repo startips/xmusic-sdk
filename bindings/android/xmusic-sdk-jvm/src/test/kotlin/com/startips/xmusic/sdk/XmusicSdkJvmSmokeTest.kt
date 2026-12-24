@@ -37,7 +37,7 @@ class XmusicSdkJvmSmokeTest {
 
     @Test
     fun nativeSdkLoadsWasmAndRunsUserApiOverJna() {
-        assertEquals(1u, protocolAbiVersion())
+        assertEquals(2u, protocolAbiVersion())
         assertTrue(sdkCoreVersion().isNotBlank())
         assertTrue(defaultHotUpdateManifestUrl().startsWith("https://"))
 
@@ -53,7 +53,7 @@ class XmusicSdkJvmSmokeTest {
 
         val bundleInfo = sdk.currentSourcesInfo()
         assertTrue(bundleInfo.isBuiltin)
-        assertEquals(1u, bundleInfo.abiVersion)
+        assertEquals(2u, bundleInfo.abiVersion)
         assertTrue(bundleInfo.sha256.length == 64)
 
         val hot = sdk.getHotSearch("kw")
