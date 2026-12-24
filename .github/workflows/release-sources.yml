@@ -73,7 +73,7 @@ jobs:
             --wasm dist/xmusic-sources.wasm \
             --version "$VERSION" \
             --wasm-url "$WASM_URL" \
-            --min-core "0.1.0" \
+            --min-core "0.2.0" \
             --notes "$NOTES" \
             --out dist/manifest.json
           PUBKEY="$(grep 'DEFAULT_HOT_UPDATE_PUBKEY_B64' crates/xmusic-core/src/hot_update.rs | sed -E 's/.*"([^"]+)".*/\1/')"

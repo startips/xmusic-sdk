@@ -1981,7 +1981,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xmusic-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "rand_core",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-crypto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "base64",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-sources"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "regex",
@@ -2048,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-uniffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "thiserror 2.0.22",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-user-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rand_core",
  "regex",
@@ -2074,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "xmusic-wasm-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "js-sys",
  "serde",

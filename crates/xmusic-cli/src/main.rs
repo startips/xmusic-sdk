@@ -115,7 +115,7 @@ fn print_usage() {
     eprintln!(
         "xmusic-cli commands:
   keygen
-  sign --wasm <file> --version <ver> --wasm-url <url> --out <manifest.json> [--min-core 0.1.0] [--notes <text>]
+  sign --wasm <file> --version <ver> --wasm-url <url> --out <manifest.json> [--min-core 0.2.0] [--notes <text>]
        (reads private key from env XMUSIC_SOURCES_ED25519_PRIVATE_KEY)
   verify --manifest <manifest.json> --wasm <file> --pubkey <b64>
   smoke [--query <keyword>]"
@@ -141,7 +141,7 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
     let version = parse_flag(args, "--version").ok_or("Missing --version")?;
     let wasm_url = parse_flag(args, "--wasm-url").ok_or("Missing --wasm-url")?;
     let out_path = parse_flag(args, "--out").ok_or("Missing --out")?;
-    let min_core = parse_flag(args, "--min-core").unwrap_or_else(|| "0.1.0".to_string());
+    let min_core = parse_flag(args, "--min-core").unwrap_or_else(|| "0.2.0".to_string());
     let release_notes = parse_flag(args, "--notes").unwrap_or_default();
 
     let priv_b64 = env::var("XMUSIC_SOURCES_ED25519_PRIVATE_KEY")
