@@ -16,8 +16,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "XmusicSdkFFI",
-            url: "https://github.com/startips/xmusic-sdk/releases/download/core-v0.1.0/XmusicSdkFFI.xcframework.zip",
-            checksum: "3486a43250bb006500728872aab15ea64bb4e73151b8d3d742017759c7d06f2f"
+            url: "https://github.com/startips/xmusic-sdk/releases/download/core-v0.2.0/XmusicSdkFFI.xcframework.zip",
+            checksum: "ebc399df02b8e2bc7d7844d09de178eb11a1b726826e0aa057cb07dbf8524dc8"
         ),
         .target(
             name: "XmusicSdk",
