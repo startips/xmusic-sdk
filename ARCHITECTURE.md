@@ -23,13 +23,13 @@ The built-in 5 music platform implementations (`crates/xmusic-sources`) compile 
 {
   "schema_version": 1,
   "abi_version": 2,
-  "sources_version": "0.1.0",
-  "min_core_version": "0.1.0",
-  "wasm_url": "https://github.com/startips/xmusic-sdk/releases/download/sources-v0.1.0/xmusic-sources.wasm",
+  "sources_version": "0.2.0",
+  "min_core_version": "0.2.0",
+  "wasm_url": "https://github.com/startips/xmusic-sdk/releases/download/sources-v0.2.0/xmusic-sources.wasm",
   "wasm_sha256": "<lowercase 64-char hex>",
-  "wasm_size": 250000,
-  "published_at_ms": 1766466000000,
-  "release_notes": "Initial sources release",
+  "wasm_size": 1149680,
+  "published_at_ms": 1798127423597,
+  "release_notes": "Music sources WASM hot-update v0.2.0",
   "signature_ed25519_b64": "<base64 64-byte Ed25519 signature>"
 }
 ```

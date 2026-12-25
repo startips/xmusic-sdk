@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Sources plugin SemVer version (e.g. 0.1.0)'
+        description: 'Sources plugin SemVer version (e.g. 0.2.0)'
         required: true
-        default: '0.1.0'
+        default: '0.2.0'
       notes:
         description: 'Release notes for hot-update manifest'
         required: false
-        default: 'Initial 5-platform music sources WASM bundle'
+        default: 'Music sources WASM hot-update'
 
 permissions:
   contents: write

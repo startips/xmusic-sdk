@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${XMUSIC_SOURCES_VERSION:-0.1.0}"
+VERSION="${XMUSIC_SOURCES_VERSION:-0.2.0}"
 OUT_PATH="${1:-crates/xmusic-core/assets/builtin_sources.wasm}"
 
 echo "==> Building xmusic-sources.wasm (version=$VERSION)..."

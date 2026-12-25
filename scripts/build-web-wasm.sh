@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${XMUSIC_SDK_VERSION:-0.1.0}"
+VERSION="${XMUSIC_SDK_VERSION:-0.2.0}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist/web}"
 
 export PATH="$HOME/.cargo/bin:$PATH"
