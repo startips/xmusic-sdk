@@ -63,6 +63,106 @@ testImplementation("com.startips.xmusic:xmusic-sdk-jvm:0.2.0")
 ### Web (TypeScript / Browser / Worker)
 Consume `@startips/xmusic-sdk-web` (`xmusic-sdk-web-v0.2.0.tar.gz`) from `core-v*` GitHub Releases and supply a CORS-proxy-backed `httpCallback` (for example, an authenticated proxy endpoint on Xmusic `sync-server`).
 
+## Quick Start
+
+All platforms follow the same pattern: **inject your native HTTP client**, create the SDK instance, and run calls **off the UI/main thread** (native SDK methods are synchronous/blocking).
+
+> **Notes**
+> - When `request.enforce_ssrf` / `request.enforceSsrf` is `true` (custom `UserApi` scripts), your HTTP implementation should also reject private/loopback redirect targets and direct TCP peer IPs.
+> - Leaving `hotUpdateManifestUrl` and `hotUpdatePublicKeyB64` unset (`null`/`nil`/`None`) uses this repo's `sources-channel` and embedded verifying key. Set both to host your own signed hot-update channel.
+
+### Kotlin (Android / JVM)
+```kotlin
+import com.startips.xmusic.sdk.*
+
+class OkHttpBridge(private val client: OkHttpClient) : NativeHttpClient {
+    override fun execute(request: NativeHttpRequest): NativeHttpResponse {
+        // Execute request via OkHttp and return NativeHttpResponse(statusCode, statusMessage, headers, body, finalUrl)
+        TODO("Bridge to OkHttp")
+    }
+}
+
+val sdk = NativeXmusicSdk(
+    http = OkHttpBridge(okHttpClient),
+    config = NativeSdkConfig(
+        cacheDir = context.filesDir.resolve("xmusic-sdk").absolutePath,
+        hotUpdatePublicKeyB64 = null,
+        hotUpdateManifestUrl = null,
+    ),
+)
+
+// Call on Dispatchers.IO / background thread
+val result = sdk.searchMusic(source = "wy", keyword = "晴天", page = 1, limit = 20)
+val update = sdk.checkAndApplyHotUpdate(manifestUrlOverride = null)
+```
+
+### Swift (macOS 14+ / iOS 17+)
+```swift
+import XmusicSdk
+
+final class URLSessionBridge: NativeHttpClient {
+    func execute(request: NativeHttpRequest) throws -> NativeHttpResponse {
+        // Execute request synchronously via URLSession and return NativeHttpResponse
+        fatalError("Bridge to URLSession")
+    }
+}
+
+let sdk = try NativeXmusicSdk(
+    http: URLSessionBridge(),
+    config: NativeSdkConfig(
+        cacheDir: cacheDirURL.path,
+        hotUpdatePublicKeyB64: nil,
+        hotUpdateManifestUrl: nil
+    )
+)
+
+// Call on a background Task / queue
+let result = try sdk.searchMusic(source: "wy", keyword: "晴天", page: 1, limit: 20)
+let update = try sdk.checkAndApplyHotUpdate(manifestUrlOverride: nil)
+```
+
+### Rust
+```rust
+use std::sync::Arc;
+use xmusic_core::{HostHttpClient, XmusicSdk, XmusicSdkConfig};
+use xmusic_protocol::{SdkHttpRequest, SdkHttpResponse, SdkResult};
+
+struct MyHttpClient;
+impl HostHttpClient for MyHttpClient {
+    fn execute(&self, request: SdkHttpRequest) -> SdkResult<SdkHttpResponse> {
+        // Execute via reqwest::blocking, ureq, etc.
+        todo!()
+    }
+}
+
+let sdk = XmusicSdk::new(
+    Arc::new(MyHttpClient),
+    XmusicSdkConfig {
+        cache_dir: Some("./cache".into()),
+        ..Default::default()
+    },
+)?;
+let result = sdk.search_music("wy", "晴天", 1, 20)?;
+```
+
+### Web (TypeScript)
+```ts
+import init, { XmusicWebClient } from "@startips/xmusic-sdk-web";
+
+await init();
+
+const client = new XmusicWebClient(async (req) => {
+  const resp = await fetch("/api/cors-proxy", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  return await resp.json();
+});
+
+const result = await client.searchMusic("wy", "晴天", 1, 20);
+```
+
 ## Dual-Track Release Model
 
 - **Core Releases (`core-vX.Y.Z`)**: triggered by pushing tag `core-v*`. Cross-compiles Android AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`), JVM desktop native JAR (`linux-x86-64`, `linux-aarch64`, `darwin-aarch64`, `darwin-x86-64`, `win32-x86-64`), Apple multi-platform `XCFramework` (`macos-arm64/x86_64` + `ios-arm64/sim`), Windows/Linux shared libraries, and Web WASM bundle; publishes to GitHub Release, updates `Package.swift` + SwiftPM SemVer tag (`X.Y.Z`), and pushes Maven artifacts to the `maven` branch.
