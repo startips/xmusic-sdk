@@ -54,7 +54,7 @@ Builds targeting strict app stores (e.g., Apple App Store Guideline 2.5.2) can d
 
 ## 3. Custom Source Sandbox (`xmusic-user-api`)
 
-- Powered by **QuickJS-NG (`rquickjs`)** in pure interpreter mode (0 JIT, 64 MiB memory cap, 2 MiB stack cap).
-- Runs on a dedicated single thread (`xmusic-quickjs`) so `JSContext` never crosses threads.
+- Powered by **QuickJS-NG (`rquickjs`)** in pure interpreter mode (0 JIT, per-script 64 MiB memory cap and 2 MiB stack cap).
+- Hosts a **multi-script runtime pool** (`MAX_LOADED_SCRIPTS = 6`) on a dedicated single worker thread (`xmusic-quickjs`) so no `JSContext` crosses threads, with per-script isolated `Runtime`/`Context`, per-script URL cache (240 entries max, 10-minute TTL), and LRU eviction that protects the active script.
 - Enforces SSRF validation before dispatching requests to `HostHttpClient` (blocking `localhost`, `.local`, `.internal`, RFC1918, loopback, CGNAT `100.64.0.0/10`, link-local, IPv6 ULA `fc00::/7`, and IPv4-mapped loopback) and sets `enforce_ssrf = true` so platform HTTP stacks also check 3xx redirects and direct TCP peer IPs.
-- Completely decoupled from SQLite/cloud sync: clients persist scripts in their own `XmusicStorageEngine` (compatible with `sync-server` `@user_api__`) and pass the active `UserApiScriptInfo` to `XmusicSdk`.
+- Completely decoupled from SQLite/cloud sync: clients persist scripts in their own `XmusicStorageEngine` (compatible with `sync-server` `@user_api__`) and load active or standby `UserApiScriptInfo` instances into `XmusicSdk`.
