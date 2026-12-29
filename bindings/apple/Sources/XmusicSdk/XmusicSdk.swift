@@ -629,13 +629,25 @@ public protocol NativeXmusicSdkProtocol: AnyObject {
 
     func userApiLoadScript(info: NativeUserApiScriptInfo, timeoutMs: UInt64) -> NativeUserApiStatus
 
+    func userApiLoadScriptById(info: NativeUserApiScriptInfo, timeoutMs: UInt64, setActive: Bool) -> NativeUserApiStatus
+
+    func userApiLoadedIds() -> [String]
+
     func userApiResolveMusicUrl(track: NativeMusicTrack, preferredQuality: String, forceRefresh: Bool) throws -> NativeResolvedMusicUrl
+
+    func userApiResolveMusicUrlById(apiId: String, track: NativeMusicTrack, preferredQuality: String, forceRefresh: Bool) throws -> NativeResolvedMusicUrl
+
+    func userApiSetActiveScript(apiId: String) -> Bool
 
     func userApiSetAllowLoopbackForTest(allow: Bool)
 
     func userApiStatus() -> NativeUserApiStatus
 
+    func userApiStatusById(apiId: String) -> NativeUserApiStatus
+
     func userApiUnloadScript()
+
+    func userApiUnloadScriptById(apiId: String)
 }
 
 open class NativeXmusicSdk:
@@ -913,12 +925,44 @@ open class NativeXmusicSdk:
         })
     }
 
+    open func userApiLoadScriptById(info: NativeUserApiScriptInfo, timeoutMs: UInt64, setActive: Bool) -> NativeUserApiStatus {
+        return try! FfiConverterTypeNativeUserApiStatus.lift(try! rustCall {
+            uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_load_script_by_id(self.uniffiClonePointer(),
+                                                                                       FfiConverterTypeNativeUserApiScriptInfo.lower(info),
+                                                                                       FfiConverterUInt64.lower(timeoutMs),
+                                                                                       FfiConverterBool.lower(setActive), $0)
+        })
+    }
+
+    open func userApiLoadedIds() -> [String] {
+        return try! FfiConverterSequenceString.lift(try! rustCall {
+            uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_loaded_ids(self.uniffiClonePointer(), $0)
+        })
+    }
+
     open func userApiResolveMusicUrl(track: NativeMusicTrack, preferredQuality: String, forceRefresh: Bool) throws -> NativeResolvedMusicUrl {
         return try FfiConverterTypeNativeResolvedMusicUrl.lift(rustCallWithError(FfiConverterTypeNativeSdkError.lift) {
             uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_resolve_music_url(self.uniffiClonePointer(),
                                                                                        FfiConverterTypeNativeMusicTrack.lower(track),
                                                                                        FfiConverterString.lower(preferredQuality),
                                                                                        FfiConverterBool.lower(forceRefresh), $0)
+        })
+    }
+
+    open func userApiResolveMusicUrlById(apiId: String, track: NativeMusicTrack, preferredQuality: String, forceRefresh: Bool) throws -> NativeResolvedMusicUrl {
+        return try FfiConverterTypeNativeResolvedMusicUrl.lift(rustCallWithError(FfiConverterTypeNativeSdkError.lift) {
+            uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_resolve_music_url_by_id(self.uniffiClonePointer(),
+                                                                                             FfiConverterString.lower(apiId),
+                                                                                             FfiConverterTypeNativeMusicTrack.lower(track),
+                                                                                             FfiConverterString.lower(preferredQuality),
+                                                                                             FfiConverterBool.lower(forceRefresh), $0)
+        })
+    }
+
+    open func userApiSetActiveScript(apiId: String) -> Bool {
+        return try! FfiConverterBool.lift(try! rustCall {
+            uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_set_active_script(self.uniffiClonePointer(),
+                                                                                       FfiConverterString.lower(apiId), $0)
         })
     }
 
@@ -935,9 +979,23 @@ open class NativeXmusicSdk:
         })
     }
 
+    open func userApiStatusById(apiId: String) -> NativeUserApiStatus {
+        return try! FfiConverterTypeNativeUserApiStatus.lift(try! rustCall {
+            uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_status_by_id(self.uniffiClonePointer(),
+                                                                                  FfiConverterString.lower(apiId), $0)
+        })
+    }
+
     open func userApiUnloadScript() {
         try! rustCall {
             uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_unload_script(self.uniffiClonePointer(), $0)
+        }
+    }
+
+    open func userApiUnloadScriptById(apiId: String) {
+        try! rustCall {
+            uniffi_xmusic_sdk_ffi_fn_method_nativexmusicsdk_user_api_unload_script_by_id(self.uniffiClonePointer(),
+                                                                                         FfiConverterString.lower(apiId), $0)
         }
     }
 }
@@ -4336,7 +4394,19 @@ private var initializationResult: InitializationResult = {
     if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_load_script() != 13958 {
         return InitializationResult.apiChecksumMismatch
     }
+    if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_load_script_by_id() != 39652 {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_loaded_ids() != 16497 {
+        return InitializationResult.apiChecksumMismatch
+    }
     if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_resolve_music_url() != 10775 {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_resolve_music_url_by_id() != 27841 {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_set_active_script() != 28364 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_set_allow_loopback_for_test() != 15505 {
@@ -4345,7 +4415,13 @@ private var initializationResult: InitializationResult = {
     if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_status() != 19595 {
         return InitializationResult.apiChecksumMismatch
     }
+    if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_status_by_id() != 13843 {
+        return InitializationResult.apiChecksumMismatch
+    }
     if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_unload_script() != 47353 {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if uniffi_xmusic_sdk_ffi_checksum_method_nativexmusicsdk_user_api_unload_script_by_id() != 26531 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_xmusic_sdk_ffi_checksum_constructor_nativexmusicsdk_new() != 107 {
