@@ -1054,12 +1054,51 @@ impl NativeXmusicSdk {
             .into()
     }
 
+    pub fn user_api_load_script_by_id(
+        &self,
+        info: NativeUserApiScriptInfo,
+        timeout_ms: u64,
+        set_active: bool,
+    ) -> NativeUserApiStatus {
+        self.inner
+            .user_api_load_script_by_id(
+                proto::UserApiScriptInfo {
+                    id: info.id,
+                    name: info.name,
+                    description: info.description,
+                    version: info.version,
+                    author: info.author,
+                    homepage: info.homepage,
+                    script: info.script,
+                },
+                timeout_ms,
+                set_active,
+            )
+            .into()
+    }
+
+    pub fn user_api_set_active_script(&self, api_id: String) -> bool {
+        self.inner.user_api_set_active_script(&api_id)
+    }
+
     pub fn user_api_unload_script(&self) {
         self.inner.user_api_unload_script();
     }
 
+    pub fn user_api_unload_script_by_id(&self, api_id: String) {
+        self.inner.user_api_unload_script_by_id(&api_id);
+    }
+
     pub fn user_api_status(&self) -> NativeUserApiStatus {
         self.inner.user_api_status().into()
+    }
+
+    pub fn user_api_status_by_id(&self, api_id: String) -> NativeUserApiStatus {
+        self.inner.user_api_status_by_id(&api_id).into()
+    }
+
+    pub fn user_api_loaded_ids(&self) -> Vec<String> {
+        self.inner.user_api_loaded_ids()
     }
 
     pub fn user_api_resolve_music_url(
@@ -1071,6 +1110,25 @@ impl NativeXmusicSdk {
         let r =
             self.inner
                 .user_api_resolve_music_url(&track.into(), &preferred_quality, force_refresh)?;
+        Ok(NativeResolvedMusicUrl {
+            url: r.url,
+            actual_quality: r.actual_quality,
+        })
+    }
+
+    pub fn user_api_resolve_music_url_by_id(
+        &self,
+        api_id: String,
+        track: NativeMusicTrack,
+        preferred_quality: String,
+        force_refresh: bool,
+    ) -> Result<NativeResolvedMusicUrl, NativeSdkError> {
+        let r = self.inner.user_api_resolve_music_url_by_id(
+            &api_id,
+            &track.into(),
+            &preferred_quality,
+            force_refresh,
+        )?;
         Ok(NativeResolvedMusicUrl {
             url: r.url,
             actual_quality: r.actual_quality,

@@ -606,9 +606,49 @@ impl XmusicSdk {
         }
     }
 
+    pub fn user_api_load_script_by_id(
+        &self,
+        info: UserApiScriptInfo,
+        timeout_ms: u64,
+        set_active: bool,
+    ) -> UserApiStatus {
+        #[cfg(feature = "user-api")]
+        {
+            self.user_api.load_script_by_id(info, timeout_ms, set_active)
+        }
+        #[cfg(not(feature = "user-api"))]
+        {
+            let _ = set_active;
+            UserApiStatus::Failed {
+                api_id: info.id,
+                name: info.name,
+                error: "user-api feature disabled".to_string(),
+            }
+        }
+    }
+
+    pub fn user_api_set_active_script(&self, api_id: &str) -> bool {
+        #[cfg(feature = "user-api")]
+        {
+            self.user_api.set_active_script(api_id)
+        }
+        #[cfg(not(feature = "user-api"))]
+        {
+            let _ = api_id;
+            false
+        }
+    }
+
     pub fn user_api_unload_script(&self) {
         #[cfg(feature = "user-api")]
         self.user_api.unload_script();
+    }
+
+    pub fn user_api_unload_script_by_id(&self, api_id: &str) {
+        #[cfg(feature = "user-api")]
+        self.user_api.unload_script_by_id(api_id);
+        #[cfg(not(feature = "user-api"))]
+        let _ = api_id;
     }
 
     pub fn user_api_status(&self) -> UserApiStatus {
@@ -619,6 +659,29 @@ impl XmusicSdk {
         #[cfg(not(feature = "user-api"))]
         {
             UserApiStatus::Idle
+        }
+    }
+
+    pub fn user_api_status_by_id(&self, api_id: &str) -> UserApiStatus {
+        #[cfg(feature = "user-api")]
+        {
+            self.user_api.status_by_id(api_id)
+        }
+        #[cfg(not(feature = "user-api"))]
+        {
+            let _ = api_id;
+            UserApiStatus::Idle
+        }
+    }
+
+    pub fn user_api_loaded_ids(&self) -> Vec<String> {
+        #[cfg(feature = "user-api")]
+        {
+            self.user_api.loaded_api_ids()
+        }
+        #[cfg(not(feature = "user-api"))]
+        {
+            Vec::new()
         }
     }
 
@@ -636,6 +699,31 @@ impl XmusicSdk {
         #[cfg(not(feature = "user-api"))]
         {
             let _ = (track, preferred_quality, force_refresh);
+            Err(SdkError::UserApiNotReady {
+                message: "user-api feature disabled".to_string(),
+            })
+        }
+    }
+
+    pub fn user_api_resolve_music_url_by_id(
+        &self,
+        api_id: &str,
+        track: &MusicTrack,
+        preferred_quality: &str,
+        force_refresh: bool,
+    ) -> SdkResult<ResolvedMusicUrl> {
+        #[cfg(feature = "user-api")]
+        {
+            self.user_api.resolve_music_url_by_id(
+                api_id,
+                track,
+                preferred_quality,
+                force_refresh,
+            )
+        }
+        #[cfg(not(feature = "user-api"))]
+        {
+            let _ = (api_id, track, preferred_quality, force_refresh);
             Err(SdkError::UserApiNotReady {
                 message: "user-api feature disabled".to_string(),
             })

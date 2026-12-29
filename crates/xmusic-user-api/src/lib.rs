@@ -22,8 +22,9 @@ use xmusic_protocol::{
 pub const USER_API_PRELOAD_JS: &str = include_str!("../../../assets/user-api-preload.js");
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36";
 pub const URL_CACHE_TTL_MS: i64 = 10 * 60 * 1000;
-const URL_CACHE_MAX_ENTRIES: usize = 120;
+const URL_CACHE_MAX_ENTRIES: usize = 240;
 const LOG_RING_MAX_ENTRIES: usize = 256;
+pub const MAX_LOADED_SCRIPTS: usize = 6;
 const QUALITY_FALLBACK_ORDER: [&str; 4] = ["flac24bit", "flac", "320k", "128k"];
 
 /// Host HTTP callback injected into the QuickJS-NG UserApi runtime.
@@ -165,17 +166,26 @@ fn random_hex_id() -> String {
 enum WorkerCmd {
     LoadScript {
         info: UserApiScriptInfo,
+        set_active: bool,
+        token: i64,
         reply: mpsc::Sender<UserApiStatus>,
     },
     UnloadScript {
+        api_id: Option<String>,
         reply: mpsc::Sender<()>,
     },
+    SetActiveScript {
+        api_id: String,
+        reply: mpsc::Sender<bool>,
+    },
     InvokeRequest {
+        api_id: String,
         request_key: String,
         payload_json: String,
         reply: mpsc::Sender<SdkResult<Value>>,
     },
     CancelRequest {
+        api_id: String,
         request_key: String,
     },
     TimerFired {
@@ -196,10 +206,15 @@ struct CachedUrlEntry {
     cached_at_ms: i64,
 }
 
-/// Thread-safe, zero-JIT QuickJS-NG UserApi runtime.
+/// Thread-safe, zero-JIT QuickJS-NG multi-script UserApi runtime pool.
+///
+/// Hosts up to `MAX_LOADED_SCRIPTS` isolated QuickJS `Runtime` + `Context` instances
+/// on a single dedicated worker thread with per-script URL caching and LRU eviction.
 pub struct UserApiRuntime {
     tx: mpsc::Sender<WorkerCmd>,
-    status: Arc<Mutex<UserApiStatus>>,
+    active_api_id: Arc<Mutex<Option<String>>>,
+    statuses: Arc<Mutex<HashMap<String, UserApiStatus>>>,
+    load_tokens: Arc<Mutex<HashMap<String, i64>>>,
     logs: Arc<Mutex<VecDeque<UserApiLogEntry>>>,
     url_cache: Arc<Mutex<HashMap<String, CachedUrlEntry>>>,
     allow_loopback: Arc<AtomicBool>,
@@ -210,14 +225,19 @@ pub struct UserApiRuntime {
 impl UserApiRuntime {
     pub fn new(http: Arc<dyn UserApiHttpExecutor>) -> Self {
         let (tx, rx) = mpsc::channel::<WorkerCmd>();
-        let status = Arc::new(Mutex::new(UserApiStatus::Idle));
+        let active_api_id = Arc::new(Mutex::new(None));
+        let statuses = Arc::new(Mutex::new(HashMap::new()));
+        let load_tokens = Arc::new(Mutex::new(HashMap::new()));
         let logs = Arc::new(Mutex::new(VecDeque::with_capacity(LOG_RING_MAX_ENTRIES)));
         let url_cache = Arc::new(Mutex::new(HashMap::new()));
         let allow_loopback = Arc::new(AtomicBool::new(false));
 
         let worker_tx = tx.clone();
-        let worker_status = Arc::clone(&status);
+        let worker_active = Arc::clone(&active_api_id);
+        let worker_statuses = Arc::clone(&statuses);
+        let worker_tokens = Arc::clone(&load_tokens);
         let worker_logs = Arc::clone(&logs);
+        let worker_cache = Arc::clone(&url_cache);
         let worker_loopback = Arc::clone(&allow_loopback);
 
         thread::Builder::new()
@@ -227,8 +247,11 @@ impl UserApiRuntime {
                     rx,
                     worker_tx,
                     http,
-                    worker_status,
+                    worker_active,
+                    worker_statuses,
+                    worker_tokens,
                     worker_logs,
+                    worker_cache,
                     worker_loopback,
                 );
             })
@@ -236,7 +259,9 @@ impl UserApiRuntime {
 
         Self {
             tx,
-            status,
+            active_api_id,
+            statuses,
+            load_tokens,
             logs,
             url_cache,
             allow_loopback,
@@ -250,7 +275,34 @@ impl UserApiRuntime {
     }
 
     pub fn status(&self) -> UserApiStatus {
-        self.status.lock().unwrap().clone()
+        let active = self.active_api_id.lock().unwrap().clone();
+        match active {
+            Some(id) => self.status_by_id(&id),
+            None => UserApiStatus::Idle,
+        }
+    }
+
+    pub fn status_by_id(&self, api_id: &str) -> UserApiStatus {
+        self.statuses
+            .lock()
+            .unwrap()
+            .get(api_id)
+            .cloned()
+            .unwrap_or(UserApiStatus::Idle)
+    }
+
+    pub fn loaded_api_ids(&self) -> Vec<String> {
+        self.statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, st)| match st {
+                UserApiStatus::Ready { .. } | UserApiStatus::Initializing { .. } => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn drain_logs(&self) -> Vec<UserApiLogEntry> {
@@ -259,51 +311,130 @@ impl UserApiRuntime {
     }
 
     pub fn load_script(&self, info: UserApiScriptInfo, timeout_ms: u64) -> UserApiStatus {
-        let token = self.load_token_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.url_cache.lock().unwrap().clear();
-        {
-            *self.status.lock().unwrap() = UserApiStatus::Initializing {
-                api_id: info.id.clone(),
-                name: info.name.clone(),
-            };
-        }
-        let (reply_tx, reply_rx) = mpsc::channel();
+        self.load_script_by_id(info, timeout_ms, true)
+    }
+
+    pub fn load_script_by_id(
+        &self,
+        info: UserApiScriptInfo,
+        timeout_ms: u64,
+        set_active: bool,
+    ) -> UserApiStatus {
         let api_id = info.id.clone();
         let api_name = info.name.clone();
+        let token = self.load_token_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let prefix = format!("{api_id}|");
+            self.url_cache
+                .lock()
+                .unwrap()
+                .retain(|k, _| !k.starts_with(&prefix));
+        }
+        {
+            self.load_tokens
+                .lock()
+                .unwrap()
+                .insert(api_id.clone(), token);
+            self.statuses.lock().unwrap().insert(
+                api_id.clone(),
+                UserApiStatus::Initializing {
+                    api_id: api_id.clone(),
+                    name: api_name.clone(),
+                },
+            );
+            if set_active {
+                *self.active_api_id.lock().unwrap() = Some(api_id.clone());
+            }
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
         if self
             .tx
             .send(WorkerCmd::LoadScript {
                 info,
+                set_active,
+                token,
                 reply: reply_tx,
             })
             .is_err()
         {
-            return UserApiStatus::Failed {
-                api_id,
+            let failed = UserApiStatus::Failed {
+                api_id: api_id.clone(),
                 name: api_name,
                 error: "QuickJS worker stopped".to_string(),
             };
+            self.statuses.lock().unwrap().insert(api_id, failed.clone());
+            return failed;
         }
         match reply_rx.recv_timeout(Duration::from_millis(timeout_ms.max(1000))) {
             Ok(st) => st,
             Err(_) => {
                 let failed = UserApiStatus::Failed {
-                    api_id,
+                    api_id: api_id.clone(),
                     name: api_name,
                     error: "Custom source init timed out".to_string(),
                 };
-                if self.load_token_seq.load(Ordering::SeqCst) == token {
-                    *self.status.lock().unwrap() = failed.clone();
+                let is_latest = self
+                    .load_tokens
+                    .lock()
+                    .unwrap()
+                    .get(&api_id)
+                    .copied()
+                    == Some(token);
+                if is_latest {
+                    self.statuses.lock().unwrap().insert(api_id, failed.clone());
                 }
                 failed
             }
         }
     }
 
+    pub fn set_active_script(&self, api_id: &str) -> bool {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(WorkerCmd::SetActiveScript {
+                api_id: api_id.to_string(),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or(false)
+    }
+
     pub fn unload_script(&self) {
         self.url_cache.lock().unwrap().clear();
         let (reply_tx, reply_rx) = mpsc::channel();
-        if self.tx.send(WorkerCmd::UnloadScript { reply: reply_tx }).is_ok() {
+        if self
+            .tx
+            .send(WorkerCmd::UnloadScript {
+                api_id: None,
+                reply: reply_tx,
+            })
+            .is_ok()
+        {
+            let _ = reply_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+
+    pub fn unload_script_by_id(&self, api_id: &str) {
+        let prefix = format!("{api_id}|");
+        self.url_cache
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.starts_with(&prefix));
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(WorkerCmd::UnloadScript {
+                api_id: Some(api_id.to_string()),
+                reply: reply_tx,
+            })
+            .is_ok()
+        {
             let _ = reply_rx.recv_timeout(Duration::from_secs(2));
         }
     }
@@ -314,17 +445,33 @@ impl UserApiRuntime {
         preferred_quality: &str,
         force_refresh: bool,
     ) -> SdkResult<ResolvedMusicUrl> {
-        let st = self.status();
-        let (api_id, sources) = match st {
-            UserApiStatus::Ready {
-                api_id, sources, ..
-            } => (api_id, sources),
+        let active_id = self
+            .active_api_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| SdkError::UserApiNotReady {
+                message: "No custom source script is active".to_string(),
+            })?;
+        self.resolve_music_url_by_id(&active_id, track, preferred_quality, force_refresh)
+    }
+
+    pub fn resolve_music_url_by_id(
+        &self,
+        api_id: &str,
+        track: &MusicTrack,
+        preferred_quality: &str,
+        force_refresh: bool,
+    ) -> SdkResult<ResolvedMusicUrl> {
+        let st = self.status_by_id(api_id);
+        let sources = match st {
+            UserApiStatus::Ready { sources, .. } => sources,
             UserApiStatus::Failed { error, .. } => {
                 return Err(SdkError::UserApiNotReady { message: error });
             }
             UserApiStatus::Idle => {
                 return Err(SdkError::UserApiNotReady {
-                    message: "No custom source script is active".to_string(),
+                    message: format!("Custom source '{api_id}' is not loaded"),
                 });
             }
             UserApiStatus::Initializing { .. } => {
@@ -336,13 +483,13 @@ impl UserApiRuntime {
 
         let cap = sources.get(&track.source).ok_or_else(|| {
             SdkError::UserApiFailed {
-                message: format!("Active custom source does not support {}", track.source),
+                message: format!("Custom source does not support {}", track.source),
             }
         })?;
         if !cap.actions.iter().any(|a| a == "musicUrl") {
             return Err(SdkError::UserApiFailed {
                 message: format!(
-                    "Active custom source does not support musicUrl for {}",
+                    "Custom source does not support musicUrl for {}",
                     track.source
                 ),
             });
@@ -383,6 +530,7 @@ impl UserApiRuntime {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
             .send(WorkerCmd::InvokeRequest {
+                api_id: api_id.to_string(),
                 request_key: request_key.clone(),
                 payload_json: payload,
                 reply: reply_tx,
@@ -395,7 +543,10 @@ impl UserApiRuntime {
             Ok(Ok(val)) => val,
             Ok(Err(e)) => return Err(e),
             Err(_) => {
-                let _ = self.tx.send(WorkerCmd::CancelRequest { request_key });
+                let _ = self.tx.send(WorkerCmd::CancelRequest {
+                    api_id: api_id.to_string(),
+                    request_key,
+                });
                 return Err(SdkError::Timeout {
                     message: "Custom source request timed out".to_string(),
                 });
@@ -463,6 +614,8 @@ struct ActiveEnv {
     key: String,
     api_id: String,
     api_name: String,
+    load_token: i64,
+    last_used_ms: i64,
     inited: bool,
     init_reply: Option<mpsc::Sender<UserApiStatus>>,
     pending_requests: HashMap<String, mpsc::Sender<SdkResult<Value>>>,
@@ -482,32 +635,117 @@ fn push_log(logs: &Arc<Mutex<VecDeque<UserApiLogEntry>>>, level: &str, message: 
     });
 }
 
+fn evict_lru_env_if_needed(
+    envs: &mut HashMap<String, ActiveEnv>,
+    protected_api_id: Option<&str>,
+    incoming_api_id: &str,
+    shared_statuses: &Arc<Mutex<HashMap<String, UserApiStatus>>>,
+    url_cache: &Arc<Mutex<HashMap<String, CachedUrlEntry>>>,
+) {
+    if envs.contains_key(incoming_api_id) || envs.len() < MAX_LOADED_SCRIPTS {
+        return;
+    }
+    // Prefer evicting an idle, non-active slot with no pending requests; fallback to oldest non-active.
+    let candidate = envs
+        .iter()
+        .filter(|(id, _)| Some(id.as_str()) != protected_api_id && id.as_str() != incoming_api_id)
+        .min_by_key(|(_, e)| (!e.pending_requests.is_empty(), e.last_used_ms))
+        .map(|(id, _)| id.clone());
+    if let Some(evict_id) = candidate {
+        if let Some(mut evicted) = envs.remove(&evict_id) {
+            cancel_env(&mut evicted, "Evicted from UserApi pool (LRU)");
+        }
+        shared_statuses.lock().unwrap().remove(&evict_id);
+        let prefix = format!("{evict_id}|");
+        url_cache
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.starts_with(&prefix));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_js_worker(
     rx: mpsc::Receiver<WorkerCmd>,
     tx: mpsc::Sender<WorkerCmd>,
     http: Arc<dyn UserApiHttpExecutor>,
-    shared_status: Arc<Mutex<UserApiStatus>>,
+    shared_active_id: Arc<Mutex<Option<String>>>,
+    shared_statuses: Arc<Mutex<HashMap<String, UserApiStatus>>>,
+    shared_tokens: Arc<Mutex<HashMap<String, i64>>>,
     shared_logs: Arc<Mutex<VecDeque<UserApiLogEntry>>>,
+    url_cache: Arc<Mutex<HashMap<String, CachedUrlEntry>>>,
     allow_loopback: Arc<AtomicBool>,
 ) {
-    let mut env: Option<ActiveEnv> = None;
+    let mut envs: HashMap<String, ActiveEnv> = HashMap::new();
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            WorkerCmd::Shutdown => break,
-            WorkerCmd::UnloadScript { reply } => {
-                if let Some(mut old) = env.take() {
-                    cancel_env(&mut old, "API source unloaded");
+            WorkerCmd::Shutdown => {
+                for (_, mut old) in envs.drain() {
+                    cancel_env(&mut old, "Runtime shutting down");
                 }
-                *shared_status.lock().unwrap() = UserApiStatus::Idle;
+                break;
+            }
+            WorkerCmd::UnloadScript { api_id, reply } => {
+                match api_id {
+                    None => {
+                        for (_, mut old) in envs.drain() {
+                            cancel_env(&mut old, "API source unloaded");
+                        }
+                        shared_statuses.lock().unwrap().clear();
+                        *shared_active_id.lock().unwrap() = None;
+                    }
+                    Some(target_id) => {
+                        if let Some(mut old) = envs.remove(&target_id) {
+                            cancel_env(&mut old, "API source unloaded");
+                        }
+                        shared_statuses.lock().unwrap().remove(&target_id);
+                        let mut active_guard = shared_active_id.lock().unwrap();
+                        if active_guard.as_deref() == Some(target_id.as_str()) {
+                            *active_guard = None;
+                        }
+                    }
+                }
                 let _ = reply.send(());
             }
-            WorkerCmd::LoadScript { info, reply } => {
-                if let Some(mut old) = env.take() {
-                    cancel_env(&mut old, "API source changed");
+            WorkerCmd::SetActiveScript { api_id, reply } => {
+                let exists = envs.contains_key(&api_id);
+                if exists {
+                    if let Some(env) = envs.get_mut(&api_id) {
+                        env.last_used_ms = now_unix_ms();
+                    }
+                    *shared_active_id.lock().unwrap() = Some(api_id);
+                }
+                let _ = reply.send(exists);
+            }
+            WorkerCmd::LoadScript {
+                info,
+                set_active,
+                token,
+                reply,
+            } => {
+                let target_id = info.id.clone();
+                if let Some(mut old) = envs.remove(&target_id) {
+                    cancel_env(&mut old, "API source reloaded");
+                }
+                let protected = if set_active {
+                    Some(target_id.clone())
+                } else {
+                    shared_active_id.lock().unwrap().clone()
+                };
+                evict_lru_env_if_needed(
+                    &mut envs,
+                    protected.as_deref(),
+                    &target_id,
+                    &shared_statuses,
+                    &url_cache,
+                );
+                if set_active {
+                    *shared_active_id.lock().unwrap() = Some(target_id.clone());
                 }
                 match create_and_load_env(
                     info,
+                    token,
                     reply,
                     &tx,
                     &http,
@@ -519,14 +757,26 @@ fn run_js_worker(
                             &mut new_env,
                             &tx,
                             &http,
-                            &shared_status,
+                            &shared_statuses,
+                            &shared_tokens,
                             &shared_logs,
                             &allow_loopback,
                         );
-                        env = Some(new_env);
+                        envs.insert(target_id, new_env);
                     }
                     Err((failed_status, maybe_reply)) => {
-                        *shared_status.lock().unwrap() = failed_status.clone();
+                        let is_latest = shared_tokens
+                            .lock()
+                            .unwrap()
+                            .get(&target_id)
+                            .copied()
+                            == Some(token);
+                        if is_latest {
+                            shared_statuses
+                                .lock()
+                                .unwrap()
+                                .insert(target_id, failed_status.clone());
+                        }
                         if let Some(r) = maybe_reply {
                             let _ = r.send(failed_status);
                         }
@@ -534,29 +784,35 @@ fn run_js_worker(
                 }
             }
             WorkerCmd::InvokeRequest {
+                api_id,
                 request_key,
                 payload_json,
                 reply,
             } => {
-                if let Some(active) = env.as_mut() {
+                if let Some(active) = envs.get_mut(&api_id) {
+                    active.last_used_ms = now_unix_ms();
                     active.pending_requests.insert(request_key, reply);
                     call_lx_native(active, "request", &payload_json, &shared_logs);
                     pump_jobs_and_events(
                         active,
                         &tx,
                         &http,
-                        &shared_status,
+                        &shared_statuses,
+                        &shared_tokens,
                         &shared_logs,
                         &allow_loopback,
                     );
                 } else {
                     let _ = reply.send(Err(SdkError::UserApiNotReady {
-                        message: "No script loaded".to_string(),
+                        message: format!("Script '{api_id}' is not loaded"),
                     }));
                 }
             }
-            WorkerCmd::CancelRequest { request_key } => {
-                if let Some(active) = env.as_mut() {
+            WorkerCmd::CancelRequest {
+                api_id,
+                request_key,
+            } => {
+                if let Some(active) = envs.get_mut(&api_id) {
                     active.pending_requests.remove(&request_key);
                     let quoted = serde_json::to_string(&request_key).unwrap_or(request_key);
                     call_lx_native(active, "cancelUserApiRequest", &quoted, &shared_logs);
@@ -564,25 +820,25 @@ fn run_js_worker(
                         active,
                         &tx,
                         &http,
-                        &shared_status,
+                        &shared_statuses,
+                        &shared_tokens,
                         &shared_logs,
                         &allow_loopback,
                     );
                 }
             }
             WorkerCmd::TimerFired { key, timeout_id } => {
-                if let Some(active) = env.as_mut() {
-                    if active.key == key {
-                        call_lx_native_int(active, "__set_timeout__", timeout_id, &shared_logs);
-                        pump_jobs_and_events(
-                            active,
-                            &tx,
-                            &http,
-                            &shared_status,
-                            &shared_logs,
-                            &allow_loopback,
-                        );
-                    }
+                if let Some(active) = envs.values_mut().find(|e| e.key == key) {
+                    call_lx_native_int(active, "__set_timeout__", timeout_id, &shared_logs);
+                    pump_jobs_and_events(
+                        active,
+                        &tx,
+                        &http,
+                        &shared_statuses,
+                        &shared_tokens,
+                        &shared_logs,
+                        &allow_loopback,
+                    );
                 }
             }
             WorkerCmd::HttpCompleted {
@@ -591,29 +847,28 @@ fn run_js_worker(
                 error,
                 response,
             } => {
-                if let Some(active) = env.as_mut() {
-                    if active.key == key {
-                        active
-                            .cancelled_http_keys
-                            .lock()
-                            .unwrap()
-                            .remove(&request_key);
-                        let payload = json!({
-                            "requestKey": request_key,
-                            "error": error,
-                            "response": response,
-                        })
-                        .to_string();
-                        call_lx_native(active, "response", &payload, &shared_logs);
-                        pump_jobs_and_events(
-                            active,
-                            &tx,
-                            &http,
-                            &shared_status,
-                            &shared_logs,
-                            &allow_loopback,
-                        );
-                    }
+                if let Some(active) = envs.values_mut().find(|e| e.key == key) {
+                    active
+                        .cancelled_http_keys
+                        .lock()
+                        .unwrap()
+                        .remove(&request_key);
+                    let payload = json!({
+                        "requestKey": request_key,
+                        "error": error,
+                        "response": response,
+                    })
+                    .to_string();
+                    call_lx_native(active, "response", &payload, &shared_logs);
+                    pump_jobs_and_events(
+                        active,
+                        &tx,
+                        &http,
+                        &shared_statuses,
+                        &shared_tokens,
+                        &shared_logs,
+                        &allow_loopback,
+                    );
                 }
             }
         }
@@ -640,6 +895,7 @@ fn cancel_env(env: &mut ActiveEnv, reason: &str) {
 
 fn create_and_load_env(
     info: UserApiScriptInfo,
+    load_token: i64,
     reply: mpsc::Sender<UserApiStatus>,
     worker_tx: &mpsc::Sender<WorkerCmd>,
     _http: &Arc<dyn UserApiHttpExecutor>,
@@ -858,6 +1114,8 @@ fn create_and_load_env(
         key,
         api_id: info.id,
         api_name: info.name,
+        load_token,
+        last_used_ms: now_unix_ms(),
         inited: false,
         init_reply: Some(reply),
         pending_requests: HashMap::new(),
@@ -938,7 +1196,8 @@ fn pump_jobs_and_events(
     env: &mut ActiveEnv,
     worker_tx: &mpsc::Sender<WorkerCmd>,
     http: &Arc<dyn UserApiHttpExecutor>,
-    shared_status: &Arc<Mutex<UserApiStatus>>,
+    shared_statuses: &Arc<Mutex<HashMap<String, UserApiStatus>>>,
+    shared_tokens: &Arc<Mutex<HashMap<String, i64>>>,
     shared_logs: &Arc<Mutex<VecDeque<UserApiLogEntry>>>,
     allow_loopback: &Arc<AtomicBool>,
 ) {
@@ -948,14 +1207,23 @@ fn pump_jobs_and_events(
             break;
         }
     }
-    drain_js_events(env, worker_tx, http, shared_status, shared_logs, allow_loopback);
+    drain_js_events(
+        env,
+        worker_tx,
+        http,
+        shared_statuses,
+        shared_tokens,
+        shared_logs,
+        allow_loopback,
+    );
 }
 
 fn drain_js_events(
     env: &mut ActiveEnv,
     worker_tx: &mpsc::Sender<WorkerCmd>,
     http: &Arc<dyn UserApiHttpExecutor>,
-    shared_status: &Arc<Mutex<UserApiStatus>>,
+    shared_statuses: &Arc<Mutex<HashMap<String, UserApiStatus>>>,
+    shared_tokens: &Arc<Mutex<HashMap<String, i64>>>,
     shared_logs: &Arc<Mutex<VecDeque<UserApiLogEntry>>>,
     allow_loopback: &Arc<AtomicBool>,
 ) {
@@ -975,7 +1243,18 @@ fn drain_js_events(
                     &env.api_name,
                     ev.data.as_deref().unwrap_or(""),
                 );
-                *shared_status.lock().unwrap() = st.clone();
+                let is_latest = shared_tokens
+                    .lock()
+                    .unwrap()
+                    .get(&env.api_id)
+                    .copied()
+                    == Some(env.load_token);
+                if is_latest {
+                    shared_statuses
+                        .lock()
+                        .unwrap()
+                        .insert(env.api_id.clone(), st.clone());
+                }
                 if let Some(r) = env.init_reply.take() {
                     let _ = r.send(st);
                 }
@@ -1456,5 +1735,167 @@ send(EVENT_NAMES.inited, { status: true, sources: { wy: { type: 'music', actions
         );
         assert!(matches!(st2, UserApiStatus::Ready { .. }));
         assert!(runtime.resolve_music_url(&track, "128k", true).is_err());
+    }
+
+    fn make_simple_script(tag: &str, qualities_js: &str) -> String {
+        format!(
+            r#"/**
+ * @name Source {tag}
+ * @version 1.0.0
+ * @author Test
+ */
+const {{ EVENT_NAMES, on, send }} = globalThis.lx
+let callCount = 0
+on(EVENT_NAMES.request, ({{ source, action, info }}) => {{
+  callCount += 1
+  return Promise.resolve('https://cdn.example.com/{tag}/' + source + '/' + info.type + '/' + info.musicInfo.songmid + '?n=' + callCount)
+}})
+send(EVENT_NAMES.inited, {{
+  status: true,
+  sources: {{
+    wy: {{ type: 'music', actions: ['musicUrl'], qualitys: [{qualities_js}] }},
+    tx: {{ type: 'music', actions: ['musicUrl'], qualitys: [{qualities_js}] }},
+  }}
+}})
+"#
+        )
+    }
+
+    fn sample_track(id: &str, source: &str) -> MusicTrack {
+        MusicTrack {
+            id: id.to_string(),
+            source: source.to_string(),
+            song_id: id.to_string(),
+            name: "Test Song".to_string(),
+            singer: "Test Singer".to_string(),
+            album_name: String::new(),
+            album_id: None,
+            interval: "03:30".to_string(),
+            duration_sec: 210.0,
+            img: None,
+            qualities: vec![],
+            hash: None,
+            str_media_mid: None,
+            album_mid: None,
+            tx_song_id: None,
+            copyright_id: None,
+            lrc_url: None,
+            mrc_url: None,
+            trc_url: None,
+        }
+    }
+
+    #[test]
+    fn multi_script_pool_keeps_scripts_isolated_and_switches_without_reload() {
+        let runtime = UserApiRuntime::new(Arc::new(MockHttp));
+        let st_a = runtime.load_script_by_id(
+            UserApiScriptInfo {
+                id: "api_a".to_string(),
+                name: "Source A".to_string(),
+                description: String::new(),
+                version: "1.0".to_string(),
+                author: "Test".to_string(),
+                homepage: String::new(),
+                script: make_simple_script("a", "'128k', '320k'"),
+            },
+            5_000,
+            true,
+        );
+        let st_b = runtime.load_script_by_id(
+            UserApiScriptInfo {
+                id: "api_b".to_string(),
+                name: "Source B".to_string(),
+                description: String::new(),
+                version: "1.0".to_string(),
+                author: "Test".to_string(),
+                homepage: String::new(),
+                script: make_simple_script("b", "'128k', '320k', 'flac'"),
+            },
+            5_000,
+            false,
+        );
+        assert!(matches!(st_a, UserApiStatus::Ready { .. }));
+        assert!(matches!(st_b, UserApiStatus::Ready { .. }));
+
+        // Active stays api_a while both slots remain Ready
+        assert!(matches!(
+            runtime.status(),
+            UserApiStatus::Ready { ref api_id, .. } if api_id == "api_a"
+        ));
+        assert!(matches!(
+            runtime.status_by_id("api_b"),
+            UserApiStatus::Ready { ref api_id, .. } if api_id == "api_b"
+        ));
+
+        let track = sample_track("wy_100", "wy");
+        let res_a = runtime
+            .resolve_music_url_by_id("api_a", &track, "flac", false)
+            .unwrap();
+        assert_eq!(res_a.actual_quality, "320k");
+        assert!(res_a.url.contains("/a/wy/320k/wy_100?n=1"));
+
+        let res_b = runtime
+            .resolve_music_url_by_id("api_b", &track, "flac", false)
+            .unwrap();
+        assert_eq!(res_b.actual_quality, "flac");
+        assert!(res_b.url.contains("/b/wy/flac/wy_100?n=1"));
+
+        // Verify per-script URL cache hit (callCount stays 1)
+        let res_b_cached = runtime
+            .resolve_music_url_by_id("api_b", &track, "flac", false)
+            .unwrap();
+        assert_eq!(res_b_cached.url, res_b.url);
+
+        // Zero-reload active switch to api_b
+        assert!(runtime.set_active_script("api_b"));
+        assert!(matches!(
+            runtime.status(),
+            UserApiStatus::Ready { ref api_id, .. } if api_id == "api_b"
+        ));
+        let res_default = runtime.resolve_music_url(&track, "flac", false).unwrap();
+        assert_eq!(res_default.url, res_b.url);
+
+        // Unloading api_a leaves api_b ready with its cache intact
+        runtime.unload_script_by_id("api_a");
+        assert!(matches!(runtime.status_by_id("api_a"), UserApiStatus::Idle));
+        assert!(matches!(
+            runtime.status_by_id("api_b"),
+            UserApiStatus::Ready { .. }
+        ));
+        let res_b_after = runtime
+            .resolve_music_url_by_id("api_b", &track, "flac", false)
+            .unwrap();
+        assert_eq!(res_b_after.url, res_b.url);
+    }
+
+    #[test]
+    fn multi_script_pool_lru_evicts_oldest_non_active_slot() {
+        let runtime = UserApiRuntime::new(Arc::new(MockHttp));
+        // Load api_0 as active, then api_1..api_6 as standby (total 7 > MAX_LOADED_SCRIPTS=6)
+        for i in 0..=(MAX_LOADED_SCRIPTS) {
+            let id = format!("api_{i}");
+            let st = runtime.load_script_by_id(
+                UserApiScriptInfo {
+                    id: id.clone(),
+                    name: format!("Source {i}"),
+                    description: String::new(),
+                    version: "1.0".to_string(),
+                    author: "Test".to_string(),
+                    homepage: String::new(),
+                    script: make_simple_script(&id, "'128k'"),
+                },
+                5_000,
+                i == 0,
+            );
+            assert!(matches!(st, UserApiStatus::Ready { .. }));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let loaded = runtime.loaded_api_ids();
+        assert_eq!(loaded.len(), MAX_LOADED_SCRIPTS);
+        // Active slot api_0 must NOT be evicted
+        assert!(loaded.contains(&"api_0".to_string()));
+        // Oldest standby api_1 must have been evicted
+        assert!(!loaded.contains(&"api_1".to_string()));
+        assert!(matches!(runtime.status_by_id("api_1"), UserApiStatus::Idle));
     }
 }
