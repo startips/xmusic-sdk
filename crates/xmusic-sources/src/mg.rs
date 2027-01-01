@@ -166,14 +166,24 @@ pub fn leaderboards() -> Vec<LeaderboardItem> {
     const BOARDS: &[(&str, &str)] = &[
         ("27553319", "新歌榜"),
         ("27186466", "热歌榜"),
+        ("83049116", "飙升榜"),
         ("27553408", "原创榜"),
+        ("83048887", "全网热歌榜"),
+        ("83049014", "抖音热歌榜"),
+        ("83048867", "免费热歌榜"),
+        ("83049056", "收藏人气榜"),
         ("75959118", "音乐风向榜"),
         ("76557036", "彩铃分贝榜"),
         ("76557745", "会员臻爱榜"),
         ("23189800", "港台榜"),
         ("23189399", "内地榜"),
-        ("19190036", "欧美榜"),
         ("83176390", "国风金曲榜"),
+        ("96486489", "国风说唱榜"),
+        ("96486733", "热歌DJ榜"),
+        ("96486641", "音综现场榜"),
+        ("83048616", "K歌榜"),
+        ("83048742", "抒情榜"),
+        ("83048834", "伤感榜"),
     ];
     BOARDS
         .iter()
@@ -480,7 +490,13 @@ pub async fn get_leaderboard_detail<H: SourceHost + ?Sized>(
     );
     let body = parse_json_body(&http_get_text(host, &url, &[]).await?)?;
     if get_str(&body, "code") != "000000" {
-        return Err(SdkError::parse("Migu chart failed"));
+        let info = get_str(&body, "info");
+        let msg = if info.is_empty() {
+            "Migu chart failed".to_string()
+        } else {
+            format!("Migu chart failed: {info}")
+        };
+        return Err(SdkError::parse(msg));
     }
     let contents = body
         .get("columnInfo")
